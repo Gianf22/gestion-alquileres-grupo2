@@ -9,9 +9,7 @@ import java.util.concurrent.TimeUnit
 
 object RecomendacionRetrofitProvider {
 
-    // Emulador Android -> http://10.0.2.2:8000/
-    // Celular físico en misma Wi-Fi -> http://TU_IP_LOCAL:8000/
-    private const val BASE_URL = "http://10.0.2.2:8000/"
+    private const val BASE_URL = "https://gestion-alquileres-grupo2.onrender.com/"
 
     private val loggingInterceptor = HttpLoggingInterceptor().apply {
         level = HttpLoggingInterceptor.Level.BODY
@@ -19,8 +17,9 @@ object RecomendacionRetrofitProvider {
 
     private val okHttpClient = OkHttpClient.Builder()
         .addInterceptor(loggingInterceptor)
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(90, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(90, TimeUnit.SECONDS)
         .build()
 
     val apiService: RecomendacionApiService by lazy {
