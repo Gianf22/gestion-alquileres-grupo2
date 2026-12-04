@@ -5,7 +5,10 @@ from pydantic import BaseModel
 
 app = FastAPI(title="API Recomendacion de Unidades")
 from pathlib import Path
-
+@app.get("/")
+def root():
+    return {"status": "ok", "service": "api_recomendacion"}
+    
 BASE_DIR = Path(__file__).resolve().parent
 
 RUTA_MODELO = BASE_DIR / "modelo_recomendacion_unidades.joblib"
