@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import com.example.gestionalquileres.R
 import com.example.gestionalquileres.domain.model.AppUser
 import com.example.gestionalquileres.domain.model.UserRole
+import com.example.gestionalquileres.ui.notificaciones.SolicitarPermisoNotificaciones
 
 @Composable
 fun HomeScreen(
@@ -35,10 +36,13 @@ fun HomeScreen(
     onIrInmuebles: () -> Unit,
     onIrContratos: () -> Unit,
     onIrRecibos: () -> Unit,
-    onIrDashboard: () -> Unit
+    onIrDashboard: () -> Unit,
+    onIrChabot: () -> Unit
 ) {
     val esAdmin = user.role == UserRole.ADMIN.name
     val roleText = if (esAdmin) "Administrador" else "Secretario"
+
+    SolicitarPermisoNotificaciones()
 
     Box(modifier = Modifier.fillMaxSize()) {
         Image(
@@ -114,9 +118,11 @@ fun HomeScreen(
                 Button(onClick = onIrInquilinos) { Text("Gestión de Inquilinos") }
                 Button(onClick = onIrInmuebles) { Text("Gestión de Inmuebles") }
                 Button(onClick = onIrContratos) { Text("Gestión de Contratos") }
+                Button(onClick = onIrChabot) { Text("Asistente / Chatbot")}
             } else {
                 Button(onClick = onIrRecibos) { Text("Gestión de Recibos") }
                 Button(onClick = onIrDashboard) { Text("Dashboard") }
+                Button(onClick = onIrChabot) { Text("Asistente / Chatbot")}
             }
 
             Spacer(modifier = Modifier.height(24.dp))

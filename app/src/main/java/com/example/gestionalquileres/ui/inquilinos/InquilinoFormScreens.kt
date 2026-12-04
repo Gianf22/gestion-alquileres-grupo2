@@ -4,21 +4,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import com.example.gestionalquileres.domain.SIMBOLO_MONEDA
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -28,17 +24,36 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.gestionalquileres.domain.SIMBOLO_MONEDA
 import com.example.gestionalquileres.domain.limpiarMonto
 import com.example.gestionalquileres.domain.model.Inquilino
 import com.example.gestionalquileres.ui.common.CampoTexto
 import com.example.gestionalquileres.ui.common.FotoPicker
+
+private val OPCIONES_SEXO = listOf("Masculino", "Femenino")
+
+private fun normalizarSexoParaSelector(sexoDetectado: String, opciones: List<String>): String? {
+    val limpio = sexoDetectado.trim().uppercase()
+    if (limpio.isEmpty()) return null
+
+    opciones.firstOrNull { it.equals(limpio, ignoreCase = true) }?.let { return it }
+
+    return when (limpio) {
+        "M", "MASCULINO", "H", "HOMBRE" -> opciones.firstOrNull { it.startsWith("M", ignoreCase = true) }
+        "F", "FEMENINO", "MUJER" -> opciones.firstOrNull { it.startsWith("F", ignoreCase = true) }
+        else -> null
+    }
+}
 
 @Composable
 fun RegistrarInquilinoScreen(
@@ -86,6 +101,7 @@ private fun InquilinoFormulario(
 ) {
     var abrirSexo by remember { mutableIntStateOf(0) }
     var abrirFoto by remember { mutableIntStateOf(0) }
+    var errorDni by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -95,6 +111,45 @@ private fun InquilinoFormulario(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        if (esNuevo) {
+            BotonEscanearDni(
+                modifier = Modifier.fillMaxWidth(),
+                onDatosExtraidos = { datos ->
+                    errorDni = null
+
+                    val nombreCompleto = listOf(datos.nombres, datos.apellidos)
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ")
+
+                    if (nombreCompleto.isNotBlank()) {
+                        form.nombre = nombreCompleto
+                    }
+                    if (datos.numeroDni.isNotBlank()) {
+                        form.dni = datos.numeroDni.take(LARGO_DNI)
+                    }
+                    datos.edad?.let { edadCalculada ->
+                        form.edad = edadCalculada.toString().take(2)
+                    }
+                    if (datos.sexo.isNotBlank()) {
+                        normalizarSexoParaSelector(datos.sexo, OPCIONES_SEXO)?.let { opcionValida ->
+                            form.sexo = opcionValida
+                        }
+                    }
+                },
+                onError = { mensaje ->
+                    errorDni = mensaje
+                }
+            )
+
+            errorDni?.let { msg ->
+                Text(
+                    text = msg,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+
         CampoTexto(
             form.nombre, { form.nombre = it }, "Nombre completo",
             esError = form.errorNombre != null, ayuda = form.errorNombre
@@ -127,9 +182,10 @@ private fun InquilinoFormulario(
             valor = form.sexo,
             onSeleccionar = {
                 form.sexo = it
-                abrirFoto++            // al elegir sexo, pasa a elegir foto
+                abrirFoto++ // al elegir sexo, pasa a elegir foto
             },
-            abrirSolicitud = abrirSexo
+            abrirSolicitud = abrirSexo,
+            ayuda = if (esNuevo && form.sexo.isBlank()) "Selecciona el sexo" else null
         )
 
         Spacer(Modifier.height(8.dp))
@@ -140,7 +196,7 @@ private fun InquilinoFormulario(
                 form.fotografia = miniatura
                 form.fotoCompleta = completa
             },
-            enfocarSolicitud  = abrirFoto
+            enfocarSolicitud = abrirFoto
         )
 
         Spacer(Modifier.height(16.dp))
@@ -161,13 +217,12 @@ private fun InquilinoFormulario(
     }
 }
 
-private val OPCIONES_SEXO = listOf("Masculino", "Femenino")
-
 @Composable
 private fun SelectorSexo(
     valor: String,
     onSeleccionar: (String) -> Unit,
-    abrirSolicitud: Int = 0
+    abrirSolicitud: Int = 0,
+    ayuda: String? = null
 ) {
     var expandido by remember { mutableStateOf(false) }
 
@@ -181,6 +236,7 @@ private fun SelectorSexo(
             onValueChange = {},
             readOnly = true,
             label = { Text("Sexo") },
+            supportingText = ayuda?.let { texto -> { Text(texto) } },
             trailingIcon = { Text(if (expandido) "▲" else "▼") },
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()

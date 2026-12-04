@@ -2,15 +2,15 @@ package com.example.gestionalquileres.ui.inmuebles
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.gestionalquileres.domain.model.FotoRepository
 import com.example.gestionalquileres.data.repository.InmuebleRepositoryImpl
 import com.example.gestionalquileres.data.repository.UnidadAlquilableRepositoryImpl
 import com.example.gestionalquileres.domain.model.AppResult
+import com.example.gestionalquileres.domain.model.DISTRITOS_LIMA
+import com.example.gestionalquileres.domain.model.FotoRepository
 import com.example.gestionalquileres.domain.model.Inmueble
 import com.example.gestionalquileres.domain.model.TipoFoto
 import com.example.gestionalquileres.domain.model.UnidadAlquilable
 import com.example.gestionalquileres.domain.model.claveDireccion
-import com.example.gestionalquileres.domain.model.DISTRITOS_LIMA
 import com.example.gestionalquileres.domain.model.onFailure
 import com.example.gestionalquileres.domain.model.onSuccess
 import com.example.gestionalquileres.domain.model.sincronizar
@@ -423,21 +423,15 @@ class InmuebleViewModel @Inject constructor(
     }
 
     fun cargarFotoCompleta(tipo: TipoFoto, idPropietario: String) {
+        // El diálogo de la foto carga la imagen por su cuenta (FotoViewModel).
+        // Aquí NO se toca isLoading: si no, el listado se reemplaza por el círculo de carga,
+        // la tarjeta se destruye y el diálogo se cierra.
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             when (val resultado = fotoRepository.obtener(tipo, idPropietario)) {
                 is AppResult.Exito -> _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        fotoCompletaEnVista = resultado.valor
-                    )
+                    it.copy(fotoCompletaEnVista = resultado.valor)
                 }
-                is AppResult.Error -> _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        errorMessage = resultado.excepcion.message ?: "No se pudo cargar la foto."
-                    )
-                }
+                is AppResult.Error -> Unit // El diálogo ya muestra la miniatura como respaldo.
             }
         }
     }

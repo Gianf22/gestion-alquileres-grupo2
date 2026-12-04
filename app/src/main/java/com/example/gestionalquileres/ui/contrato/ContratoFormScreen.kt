@@ -29,7 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.example.gestionalquileres.domain.comoMonto
 import com.example.gestionalquileres.ui.common.CampoFecha
 import java.time.LocalDate
-
+import androidx.compose.foundation.layout.Row
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FormularioContrato(
@@ -63,7 +63,7 @@ fun FormularioContrato(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Text("Evaluación de Solvencia y Asignación", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text("Regla: El sueldo del inquilino debe ser al menos el doble de la renta.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        //Text("Regla: El sueldo del inquilino debe ser al menos el doble de la renta.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
 
         // 1. Selector de Inquilino
         ExposedDropdownMenuBox(
@@ -120,6 +120,13 @@ fun FormularioContrato(
                 expanded = expandUnidad,
                 onDismissRequest = { expandUnidad = false }
             ) {
+                if (uiState.cargandoRecomendaciones) {
+                    DropdownMenuItem(
+                        text = { Text("Calculando recomendación IA...") },
+                        onClick = {}
+                    )
+                }
+
                 if (uiState.listaUnidadesDisponibles.isEmpty()) {
                     DropdownMenuItem(
                         text = { Text("No hay unidades disponibles") },
@@ -127,8 +134,24 @@ fun FormularioContrato(
                     )
                 } else {
                     uiState.listaUnidadesDisponibles.forEach { (inmueble, unidad) ->
+                        val recomendacion = uiState.recomendaciones.find { it.idUnidad == unidad.id }
+                        val esTopRecomendada = recomendacion != null && recomendacion.scoreAfinidad >= 70.0
+
                         DropdownMenuItem(
-                            text = { Text("${inmueble.direccion} -> ${unidad.nombreFormateado} (${unidad.precioRenta.comoMonto()})") },
+                            text = {
+                                Column {
+                                    Text(
+                                        text = "${inmueble.direccion} -> ${unidad.nombreFormateado} (${unidad.precioRenta.comoMonto()})",
+                                        fontWeight = if (esTopRecomendada) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                    if (recomendacion != null) {
+                                        Text(
+                                            text = "${recomendacion.scoreAfinidad.toInt()} pts · ${recomendacion.motivo}",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+                            },
                             onClick = {
                                 viewModel.seleccionarUnidad(inmueble, unidad)
                                 expandUnidad = false
@@ -177,9 +200,23 @@ fun FormularioContrato(
         )
 
         // 3. Resultado de Solvencia
-        if (uiState.esSolvente != null) {
-            val colorFondo = if (uiState.esSolvente == true) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer
-            val colorTexto = if (uiState.esSolvente == true) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
+        if (uiState.cargandoRecomendaciones) {
+            Text(
+                text = "Evaluando afinidad y solvencia con el modelo IA...",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.secondary
+            )
+        } else if (uiState.esSolvente != null) {
+            val colorFondo = if (uiState.esSolvente == true) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.errorContainer
+            }
+            val colorTexto = if (uiState.esSolvente == true) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                MaterialTheme.colorScheme.onErrorContainer
+            }
 
             Card(
                 colors = CardDefaults.cardColors(containerColor = colorFondo),
@@ -202,7 +239,8 @@ fun FormularioContrato(
         Button(
             onClick = { viewModel.registrarContrato() },
             modifier = Modifier.fillMaxWidth(),
-            enabled = uiState.esSolvente == true &&
+            enabled = !uiState.cargandoRecomendaciones &&
+                    uiState.esSolvente == true &&
                     formState.fechaInicio.isNotBlank() &&
                     formState.fechaFin.isNotBlank()
         ) {

@@ -2,15 +2,13 @@ package com.example.gestionalquileres.data.repository
 
 import android.content.Context
 import com.example.gestionalquileres.data.network.NetworkMonitor
-import com.example.gestionalquileres.data.remote.ActualizarOcupacionRequest
-import com.example.gestionalquileres.data.remote.ApiService
 import com.example.gestionalquileres.data.remote.ContratoDto
 import com.example.gestionalquileres.data.remote.safeApiCall
 import com.example.gestionalquileres.domain.model.AppResult
 import com.example.gestionalquileres.domain.model.Contrato
 import com.example.gestionalquileres.domain.model.CursorPagina
 import com.example.gestionalquileres.domain.model.Pagina
-import com.example.gestionalquileres.domain.model.TAMANO_PAGINA
+import com.example.gestionalquileres.data.remote.FirestoreRemoteDataSource
 import com.example.gestionalquileres.domain.repository.ContratoRepository
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
@@ -20,7 +18,7 @@ import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
 
 class ContratoRepositoryImpl @Inject constructor(
-    private val apiService: ApiService,
+    private val remote: FirestoreRemoteDataSource,
     private val networkMonitor: NetworkMonitor,
     private val gson: Gson,
     @ApplicationContext private val context: Context
@@ -61,7 +59,7 @@ class ContratoRepositoryImpl @Inject constructor(
     override suspend fun registrarContrato(contrato: Contrato): AppResult<Contrato> {
         return safeApiCall {
             val dtoAEnviar = ContratoDto(
-                id = null,
+                id = null, // El id se genera en el data source
                 inmuebleId = contrato.inmuebleId,
                 direccionInmueble = contrato.direccionInmueble,
                 distritoInmueble = contrato.distritoInmueble,
@@ -76,14 +74,8 @@ class ContratoRepositoryImpl @Inject constructor(
                 active = true
             )
 
-            val dtoCreado = apiService.registrarContrato(dtoAEnviar).first()
-
-            if (contrato.unidadId.isNotBlank()) {
-                apiService.actualizarEstadoOcupacion(
-                    unidadIdFiltro = "eq.${contrato.unidadId}",
-                    body = ActualizarOcupacionRequest(estaOcupada = true)
-                )
-            }
+            // Crea el contrato y marca la unidad como ocupada en una sola operación atómica.
+            val dtoCreado = remote.registrarContratoYOcupar(dtoAEnviar)
 
             val creadoDominio = dtoCreado.aDomain()
             val actualCache = leerCache().toMutableList()
@@ -100,7 +92,7 @@ class ContratoRepositoryImpl @Inject constructor(
     override suspend fun obtenerContratosActivos(): AppResult<List<Contrato>> {
         return safeApiCall {
             if (networkMonitor.isCurrentlyOnline()) {
-                val remotos = apiService.obtenerContratos()
+                val remotos = remote.obtenerContratos()
                 val todosDominio = remotos.map { it.aDomain() }
                 guardarCache(todosDominio)
                 todosDominio.filter { it.active }
@@ -116,7 +108,7 @@ class ContratoRepositoryImpl @Inject constructor(
     ): AppResult<Pagina<Contrato>> {
         return safeApiCall {
             val activos = if (networkMonitor.isCurrentlyOnline()) {
-                val remotos = apiService.obtenerContratos()
+                val remotos = remote.obtenerContratos()
                 val todosDominio = remotos.map { it.aDomain() }
                 guardarCache(todosDominio)
                 todosDominio.filter { it.active }
@@ -159,7 +151,7 @@ class ContratoRepositoryImpl @Inject constructor(
     override suspend fun obtenerContratoActivoPorInquilino(inquilinoId: String): AppResult<Contrato?> {
         return safeApiCall {
             if (networkMonitor.isCurrentlyOnline()) {
-                val remotos = apiService.obtenerContratos()
+                val remotos = remote.obtenerContratos()
                 val todosDominio = remotos.map { it.aDomain() }
                 guardarCache(todosDominio)
                 todosDominio.firstOrNull { it.inquilinoId == inquilinoId && it.active }
@@ -172,7 +164,7 @@ class ContratoRepositoryImpl @Inject constructor(
     suspend fun obtenerHistorialCompleto(): AppResult<List<Contrato>> {
         return safeApiCall {
             if (networkMonitor.isCurrentlyOnline()) {
-                val remotos = apiService.obtenerContratos()
+                val remotos = remote.obtenerContratos()
                 val todosDominio = remotos.map { it.aDomain() }
                 guardarCache(todosDominio)
                 todosDominio
@@ -192,14 +184,12 @@ class ContratoRepositoryImpl @Inject constructor(
         }
 
         return safeApiCall {
-            apiService.finalizarContrato(idFiltro = "eq.$idContrato")
-
-            if (unidadId.isNotBlank()) {
-                apiService.actualizarEstadoOcupacion(
-                    unidadIdFiltro = "eq.$unidadId",
-                    body = ActualizarOcupacionRequest(estaOcupada = false)
-                )
-            }
+            // Finaliza el contrato y libera la unidad en una sola operación atómica.
+            remote.finalizarContratoYLiberar(
+                idContrato = idContrato,
+                inmuebleId = inmuebleId,
+                unidadId = unidadId
+            )
 
             val actualizada = leerCache().map { contrato ->
                 if (contrato.idContrato == idContrato) {

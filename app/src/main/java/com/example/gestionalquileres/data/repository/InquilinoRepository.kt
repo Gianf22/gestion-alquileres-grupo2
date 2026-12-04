@@ -3,18 +3,18 @@ package com.example.gestionalquileres.data.repository
 import com.example.gestionalquileres.data.local.dao.InquilinoDao
 import com.example.gestionalquileres.data.local.entity.InquilinoEntity
 import com.example.gestionalquileres.data.network.NetworkMonitor
-import com.example.gestionalquileres.data.remote.ApiService
+import com.example.gestionalquileres.data.remote.Colecciones
+import com.example.gestionalquileres.data.remote.FirestoreRemoteDataSource
 import com.example.gestionalquileres.data.remote.InquilinoDto
 import com.example.gestionalquileres.data.remote.safeApiCall
 import com.example.gestionalquileres.data.sync.SyncManager
 import com.example.gestionalquileres.domain.model.AppResult
 import com.example.gestionalquileres.domain.model.Inquilino
 import com.example.gestionalquileres.domain.repository.InquilinoRepository
-import java.util.UUID
 import javax.inject.Inject
 
 class InquilinoRepositoryImpl @Inject constructor(
-    private val apiService: ApiService,
+    private val remote: FirestoreRemoteDataSource,
     private val inquilinoDao: InquilinoDao,
     private val networkMonitor: NetworkMonitor,
     private val syncManager: SyncManager
@@ -22,39 +22,24 @@ class InquilinoRepositoryImpl @Inject constructor(
 
     override suspend fun registrar(inquilino: Inquilino): AppResult<Inquilino> {
         return safeApiCall {
-            val idGenerado = inquilino.idInquilino.ifBlank { UUID.randomUUID().toString() }
+            // El id se genera aquí (también offline) y es el definitivo en Firestore.
+            val id = inquilino.idInquilino.ifBlank { remote.nuevoId(Colecciones.INQUILINOS) }
+            val nuevo = inquilino.copy(idInquilino = id, active = true)
 
             if (networkMonitor.isCurrentlyOnline()) {
-                val dtoAEnviar = InquilinoDto(
-                    idInquilino = idGenerado,
-                    nombre = inquilino.nombre,
-                    dni = inquilino.dni,
-                    telefono = inquilino.telefono,
-                    edad = inquilino.edad,
-                    sexo = inquilino.sexo,
-                    fotografia = inquilino.fotografia,
-                    active = true,
-                    sueldo = inquilino.sueldo
-                )
-
-                val dtoCreado = apiService.registrarInquilino(dtoAEnviar).firstOrNull() ?: dtoAEnviar
-                val dominioCreado = dtoCreado.toDomain(idFallback = idGenerado)
-                inquilinoDao.upsert(dominioCreado.toEntity(syncStatus = "SYNCED"))
-                if (dominioCreado.idInquilino != idGenerado) {
-                    runCatching { inquilinoDao.eliminarPorId(idGenerado) }
-                }
-                dominioCreado
+                val guardado = remote.guardarInquilino(nuevo.toDto()).toDomain(idFallback = id)
+                inquilinoDao.upsert(guardado.toEntity(syncStatus = "SYNCED"))
+                guardado
             } else {
-                val dominioOffline = inquilino.copy(idInquilino = idGenerado, active = true)
-                val entityOffline = dominioOffline.toEntity(syncStatus = "PENDING_CREATE")
+                val entityOffline = nuevo.toEntity(syncStatus = "PENDING_CREATE")
                 inquilinoDao.upsert(entityOffline)
                 syncManager.encolarOperacion(
                     entityType = "INQUILINO",
                     operationType = "CREATE",
-                    entityId = idGenerado,
+                    entityId = id,
                     payload = entityOffline
                 )
-                dominioOffline
+                nuevo
             }
         }
     }
@@ -63,11 +48,9 @@ class InquilinoRepositoryImpl @Inject constructor(
         return safeApiCall {
             if (networkMonitor.isCurrentlyOnline()) {
                 runCatching { syncManager.sincronizarTodo() }
-                val remotosActivos = apiService.obtenerInquilinos().filter { it.active }
-                val entidades = remotosActivos.mapIndexedNotNull { idx, dto ->
-                    val id = dto.idInquilino?.takeIf { it.isNotBlank() } ?: "remoto_${dto.dni}_$idx"
-                    dto.toDomain(idFallback = id).toEntity(syncStatus = "SYNCED")
-                }
+                val entidades = remote.obtenerInquilinos()
+                    .filter { it.active }
+                    .map { it.toDomain().toEntity(syncStatus = "SYNCED") }
                 inquilinoDao.upsertAll(entidades)
                 val idsRemotos = entidades.map { it.idInquilino }
                 if (idsRemotos.isNotEmpty()) {
@@ -81,8 +64,7 @@ class InquilinoRepositoryImpl @Inject constructor(
     override suspend fun obtenerPorDni(dni: String): AppResult<List<Inquilino>> {
         return safeApiCall {
             if (networkMonitor.isCurrentlyOnline()) {
-                val listaDto = apiService.obtenerInquilinos()
-                listaDto
+                remote.obtenerInquilinos()
                     .filter { it.dni == dni && it.active }
                     .map { it.toDomain() }
             } else {
@@ -96,8 +78,7 @@ class InquilinoRepositoryImpl @Inject constructor(
     override suspend fun obtenerPorNombre(nombre: String): AppResult<List<Inquilino>> {
         return safeApiCall {
             if (networkMonitor.isCurrentlyOnline()) {
-                val listaDto = apiService.obtenerInquilinos()
-                listaDto
+                remote.obtenerInquilinos()
                     .filter { it.active && it.nombre.contains(nombre, ignoreCase = true) }
                     .map { it.toDomain() }
             } else {
@@ -115,26 +96,10 @@ class InquilinoRepositoryImpl @Inject constructor(
 
         return safeApiCall {
             if (networkMonitor.isCurrentlyOnline()) {
-                val dtoAEnviar = InquilinoDto(
-                    idInquilino = inquilino.idInquilino,
-                    nombre = inquilino.nombre,
-                    dni = inquilino.dni,
-                    telefono = inquilino.telefono,
-                    edad = inquilino.edad,
-                    sexo = inquilino.sexo,
-                    fotografia = inquilino.fotografia,
-                    active = inquilino.active,
-                    sueldo = inquilino.sueldo
-                )
-
-                val dtoActualizado = apiService.actualizarInquilino(
-                    idFiltro = "eq.${inquilino.idInquilino}",
-                    inquilino = dtoAEnviar
-                ).firstOrNull() ?: dtoAEnviar
-
-                val dominioActualizado = dtoActualizado.toDomain(idFallback = inquilino.idInquilino)
-                inquilinoDao.upsert(dominioActualizado.toEntity(syncStatus = "SYNCED"))
-                dominioActualizado
+                val actualizado = remote.guardarInquilino(inquilino.toDto())
+                    .toDomain(idFallback = inquilino.idInquilino)
+                inquilinoDao.upsert(actualizado.toEntity(syncStatus = "SYNCED"))
+                actualizado
             } else {
                 val entityOffline = inquilino.toEntity(syncStatus = "PENDING_UPDATE")
                 inquilinoDao.upsert(entityOffline)
@@ -157,10 +122,12 @@ class InquilinoRepositoryImpl @Inject constructor(
         return safeApiCall {
             val actual = inquilinoDao.obtenerActivos().firstOrNull { it.idInquilino == idInquilino }
             if (networkMonitor.isCurrentlyOnline()) {
-                apiService.darDeBajaInquilino(idFiltro = "eq.$idInquilino")
                 if (actual != null) {
+                    // set completo: funciona aunque el documento aún no exista en Firestore.
+                    remote.guardarInquilino(actual.toDomain().copy(active = false).toDto())
                     inquilinoDao.upsert(actual.copy(active = false, syncStatus = "SYNCED"))
                 } else {
+                    remote.darDeBajaInquilino(idInquilino)
                     inquilinoDao.eliminarPorId(idInquilino)
                 }
             } else {
@@ -181,8 +148,7 @@ class InquilinoRepositoryImpl @Inject constructor(
     override suspend fun buscarPorDniCualquiera(dni: String): AppResult<Inquilino?> {
         return safeApiCall {
             if (networkMonitor.isCurrentlyOnline()) {
-                val listaDto = apiService.obtenerInquilinos()
-                listaDto.firstOrNull { it.dni == dni }?.toDomain()
+                remote.obtenerInquilinos().firstOrNull { it.dni == dni }?.toDomain()
             } else {
                 inquilinoDao.obtenerActivos()
                     .firstOrNull { it.dni == dni }
@@ -194,6 +160,20 @@ class InquilinoRepositoryImpl @Inject constructor(
     override suspend fun reactivarYActualizar(inquilino: Inquilino): AppResult<Inquilino> {
         return actualizar(inquilino.copy(active = true))
     }
+
+    // ───────────── Mapeos ─────────────
+
+    private fun Inquilino.toDto(): InquilinoDto = InquilinoDto(
+        idInquilino = idInquilino,
+        nombre = nombre,
+        dni = dni,
+        telefono = telefono,
+        edad = edad,
+        sexo = sexo,
+        fotografia = fotografia,
+        active = active,
+        sueldo = sueldo
+    )
 
     private fun InquilinoDto.toDomain(idFallback: String = ""): Inquilino = Inquilino(
         idInquilino = idInquilino?.takeIf { it.isNotBlank() } ?: idFallback,

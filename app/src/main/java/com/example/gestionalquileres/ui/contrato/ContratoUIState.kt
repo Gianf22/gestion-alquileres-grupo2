@@ -1,10 +1,11 @@
 package com.example.gestionalquileres.ui.contrato
 
+import com.example.gestionalquileres.data.remote.UnidadRecomendadaDto
 import com.example.gestionalquileres.domain.model.Contrato
+import com.example.gestionalquileres.domain.model.CursorPagina
 import com.example.gestionalquileres.domain.model.Inmueble
 import com.example.gestionalquileres.domain.model.Inquilino
 import com.example.gestionalquileres.domain.model.UnidadAlquilable
-import com.example.gestionalquileres.domain.model.CursorPagina
 
 data class ContratoUiState(
     // Lista paginada que ve la pantalla
@@ -29,7 +30,10 @@ data class ContratoUiState(
     val mensajeSolvencia: String = "",
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
-    val successMessage: String? = null
+    val successMessage: String? = null,
+    val recomendaciones: List<UnidadRecomendadaDto> = emptyList(),
+    val cargandoRecomendaciones: Boolean = false,
+    val avisoRecomendacion: String? = null
 ) {
     val hayMas: Boolean get() = siguientePagina != null
 
