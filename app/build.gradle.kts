@@ -21,7 +21,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.example.gestionalquileres"
+        applicationId = "com.gian5w4.gestionalquileres"
         minSdk = 24
         targetSdk = 35
         versionCode = 1
@@ -65,11 +65,11 @@ dependencies {
     implementation(libs.core.ktx)
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 
-    implementation(platform("com.google.firebase:firebase-bom:34.19.0"))
     implementation("com.google.firebase:firebase-auth")
     implementation("com.google.firebase:firebase-firestore")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.11.0")
 
+    implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.4")
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
