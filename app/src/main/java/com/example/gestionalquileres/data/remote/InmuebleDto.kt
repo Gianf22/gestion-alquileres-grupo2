@@ -10,6 +10,6 @@ data class InmuebleDto(
     @SerializedName("numeroDireccion") val numeroDireccion: String = "",
     @SerializedName("codigoPostal") val codigoPostal: String = "",
     @SerializedName("numeroPisos") val numeroPisos: Int = 0,
-    @SerializedName("fotografia") val fotografia: String = "",
+    @SerializedName("fotografia") val fotografia: String? = "",
     @SerializedName("active") val active: Boolean = true
 )

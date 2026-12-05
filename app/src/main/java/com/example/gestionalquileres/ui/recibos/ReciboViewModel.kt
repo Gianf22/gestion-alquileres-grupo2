@@ -41,9 +41,11 @@ class ReciboViewModel @Inject constructor(
     private fun mostrarError(mensaje: String) =
         _uiState.update { it.copy(errorMessage = mensaje) }
 
+    // Convierte texto ingresado a Double no negativo redondeado a 2 decimales (evita fallos con coma decimal o valores negativos).
     private fun String.aMontoDouble(): Double =
         trim().replace(',', '.').toDoubleOrNull()?.coerceAtLeast(0.0)?.redondearDosDecimales() ?: 0.0
 
+    // Usa BigDecimal con HALF_UP para evitar errores de precisión binaria típicos de Double en dinero.
     private fun Double.redondearDosDecimales(): Double =
         BigDecimal.valueOf(this).setScale(2, RoundingMode.HALF_UP).toDouble()
 
@@ -77,7 +79,7 @@ class ReciboViewModel @Inject constructor(
     // ---------- Contratos (formulario y filtro) ----------
 
     fun cargarContratos() {
-        if (_uiState.value.contratosActivos.isNotEmpty()) return
+        if (_uiState.value.contratosActivos.isNotEmpty()) return // Evita volver a consultar si ya están cargados en memoria.
         viewModelScope.launch {
             contratoRepository.obtenerContratosActivos()
                 .onSuccess { contratos -> _uiState.update { it.copy(contratosActivos = contratos) } }
@@ -107,11 +109,13 @@ class ReciboViewModel @Inject constructor(
             val ipc = inputIpc.aMontoDouble()
             val renta = contrato.precioRentaAcordado.redondearDosDecimales()
 
+            // Calcula el IGV (18%) sobre la renta base con aritmética decimal exacta.
             val igv = BigDecimal.valueOf(renta)
                 .multiply(BigDecimal("0.18"))
                 .setScale(2, RoundingMode.HALF_UP)
                 .toDouble()
 
+            // Suma renta, IGV y conceptos adicionales sin arrastrar errores de punto flotante.
             val total = BigDecimal.valueOf(renta)
                 .add(BigDecimal.valueOf(igv))
                 .add(BigDecimal.valueOf(agua))
@@ -147,7 +151,7 @@ class ReciboViewModel @Inject constructor(
                             successMessage = "Recibo ${generado.numeroUnico} generado correctamente."
                         )
                     }
-                    cargarHistorialRecibos()
+                    cargarHistorialRecibos() // Refresca el historial para incluir el recibo recién creado.
                 }
                 .onFailure { error -> fallo(error, "Error al generar recibo.") }
         }
@@ -164,8 +168,8 @@ class ReciboViewModel @Inject constructor(
                     _uiState.update {
                         it.copy(
                             isLoading = false,
-                            recibos = pagina.items.distinctBy { item -> item.idRecibo },
-                            siguientePagina = pagina.siguiente
+                            recibos = pagina.items.distinctBy { item -> item.idRecibo }, // Evita elementos duplicados por idRecibo.
+                            siguientePagina = pagina.siguiente // Guarda el cursor de la siguiente página (o null si ya no hay más).
                         )
                     }
                 }
@@ -174,18 +178,18 @@ class ReciboViewModel @Inject constructor(
     }
 
     fun cargarMasRecibos() {
-        val cursor = _uiState.value.siguientePagina ?: return
-        if (_uiState.value.cargandoMas) return
+        val cursor = _uiState.value.siguientePagina ?: return // Si no hay cursor de siguiente página, no hace nada.
+        if (_uiState.value.cargandoMas) return // Evita disparar varias cargas paginadas en paralelo.
         val filtro = _uiState.value.filtro
         _uiState.update { it.copy(cargandoMas = true) }
 
         viewModelScope.launch {
-            reciboRepository.obtenerPagina(filtro, despues = cursor)
+            reciboRepository.obtenerPagina(filtro, despues = cursor) // Solicita la siguiente página a partir del cursor actual.
                 .onSuccess { pagina ->
                     _uiState.update { estado ->
                         estado.copy(
                             cargandoMas = false,
-                            recibos = (estado.recibos + pagina.items).distinctBy { it.idRecibo },
+                            recibos = (estado.recibos + pagina.items).distinctBy { it.idRecibo }, // Anexa los nuevos ítems evitando duplicados.
                             siguientePagina = pagina.siguiente
                         )
                     }
@@ -204,17 +208,17 @@ class ReciboViewModel @Inject constructor(
     // ---------- Filtros ----------
 
     private fun aplicarFiltro(nuevo: FiltroRecibos) {
-        _uiState.update { it.copy(filtro = nuevo, recibos = emptyList(), siguientePagina = null) }
+        _uiState.update { it.copy(filtro = nuevo, recibos = emptyList(), siguientePagina = null) } // Reinicia lista y cursor antes de consultar con el nuevo filtro.
         cargarHistorialRecibos()
     }
 
     fun filtrarPorContrato(idContrato: String?) =
-        aplicarFiltro(_uiState.value.filtro.copy(idContrato = idContrato, numero = null))
+        aplicarFiltro(_uiState.value.filtro.copy(idContrato = idContrato, numero = null)) // Limpia búsqueda por número al filtrar por contrato.
 
     fun filtrarPorFechas(desde: String?, hasta: String?) {
         val d = desde?.takeIf { it.isNotBlank() }
         val h = hasta?.takeIf { it.isNotBlank() }
-        if (d != null && h != null && d > h) {
+        if (d != null && h != null && d > h) { // Valida coherencia del rango antes de consultar.
             mostrarError("La fecha \"Desde\" no puede ser posterior a \"Hasta\".")
             return
         }
@@ -223,7 +227,7 @@ class ReciboViewModel @Inject constructor(
 
     fun buscarPorNumero() {
         val numero = _uiState.value.textoBusqueda.trim()
-        aplicarFiltro(FiltroRecibos(numero = numero.ifBlank { null }))
+        aplicarFiltro(FiltroRecibos(numero = numero.ifBlank { null })) // Aplica búsqueda por número exacto reiniciando los demás criterios.
     }
 
     fun filtrarPorEstado(estado: EstadoPago?) =
@@ -237,12 +241,12 @@ class ReciboViewModel @Inject constructor(
     // ---------- Control de cobros ----------
 
     fun cambiarEstadoPago(recibo: Recibo) {
-        if (_uiState.value.idReciboActualizando != null) return
+        if (_uiState.value.idReciboActualizando != null) return // Bloquea cambios simultáneos mientras otro recibo se está actualizando.
         val estaCobrado = recibo.estado() == EstadoPago.PAGADO
-        val nuevoEstadoEnum = if (estaCobrado) EstadoPago.PENDIENTE else EstadoPago.PAGADO
+        val nuevoEstadoEnum = if (estaCobrado) EstadoPago.PENDIENTE else EstadoPago.PAGADO // Alterna entre PAGADO y PENDIENTE.
         val nuevoEstadoTexto = nuevoEstadoEnum.valor
 
-        _uiState.update { it.copy(idReciboActualizando = recibo.idRecibo, errorMessage = null) }
+        _uiState.update { it.copy(idReciboActualizando = recibo.idRecibo, errorMessage = null) } // Marca qué tarjeta está actualizando.
 
         viewModelScope.launch {
             reciboRepository.actualizarEstadoPago(recibo.idRecibo, nuevoEstadoTexto)
@@ -252,8 +256,8 @@ class ReciboViewModel @Inject constructor(
                         val actualizados = estado.recibos.mapNotNull { actual ->
                             when {
                                 actual.idRecibo != recibo.idRecibo -> actual
-                                filtroEstado != null && filtroEstado != nuevoEstadoEnum -> null
-                                else -> actual.copy(estadoPago = nuevoEstadoTexto)
+                                filtroEstado != null && filtroEstado != nuevoEstadoEnum -> null // Si hay filtro de estado activo y ya no coincide, quita el recibo de la vista filtrada.
+                                else -> actual.copy(estadoPago = nuevoEstadoTexto) // Actualiza el estado del recibo en la lista local.
                             }
                         }
                         estado.copy(idReciboActualizando = null, recibos = actualizados)

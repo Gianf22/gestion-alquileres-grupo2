@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import com.example.gestionalquileres.ui.common.PieDePaginacion
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -46,6 +45,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.example.gestionalquileres.domain.model.Inmueble
 import com.example.gestionalquileres.ui.common.AppTopBar
+import com.example.gestionalquileres.ui.common.PieDePaginacion
+import com.example.gestionalquileres.ui.navigation.OcultarBarraMientras
 
 // Pantalla principal: decide qué se muestra (listado, formulario, edición o detalle)
 @Composable
@@ -77,6 +78,7 @@ fun InmuebleScreen(
     }
 
     BackHandler(onBack = volver)
+    OcultarBarraMientras(enSubpantalla)
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -89,7 +91,7 @@ fun InmuebleScreen(
                     else -> "Lista de Inmuebles"
                 },
                 subtitulo = detalle?.let { "${it.direccion} ${it.numeroDireccion}" },
-                onVolver = volver
+                onVolver = if (enSubpantalla) volver else null
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },

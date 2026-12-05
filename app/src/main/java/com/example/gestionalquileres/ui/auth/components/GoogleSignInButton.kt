@@ -5,6 +5,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import android.util.Log
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -62,7 +63,9 @@ fun GoogleSignInButton(
                         onGoogleError("No se pudo obtener una cuenta de Google.")
                     }
                 } catch (error: Exception) {
-                    onGoogleError("No se pudo iniciar sesión con Google.")
+                    Log.e("GoogleSignIn", "Fallo: ${error::class.java.simpleName} - ${error.message}", error)
+                    // Temporal, para diagnosticar: muestra el tipo de error en pantalla
+                    onGoogleError("No se pudo iniciar sesión con Google (${error::class.java.simpleName}).")
                 }
             }
         },

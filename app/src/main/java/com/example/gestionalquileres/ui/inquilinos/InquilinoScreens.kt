@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.example.gestionalquileres.domain.model.Inquilino
 import com.example.gestionalquileres.ui.common.AppTopBar
+import com.example.gestionalquileres.ui.navigation.OcultarBarraMientras
 
 // Pantalla principal: decide qué se muestra (listado, registro o edición)
 @Composable
@@ -72,6 +74,7 @@ fun InquilinoScreen(
     }
 
     BackHandler(onBack = volver)
+    OcultarBarraMientras(enSubpantalla)
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -82,7 +85,7 @@ fun InquilinoScreen(
                     enEdicion != null -> "Modificar Inquilino"
                     else -> "Lista de Inquilinos"
                 },
-                onVolver = volver
+                onVolver = if (enSubpantalla) volver else null
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -217,7 +220,10 @@ private fun ListadoInquilinos(
                 else "Sin resultados para \"${uiState.filtroAplicado}\"."
             )
 
-            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            else -> LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 80.dp)
+            ) {
                 items(visibles, key = { it.idInquilino }) { inquilino ->
                     InquilinoCard(
                         inquilino = inquilino,
