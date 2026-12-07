@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import android.util.Log
 import com.example.gestionalquileres.domain.model.Recibo
 
 object ReciboPdfAcciones {
@@ -50,6 +51,7 @@ object ReciboPdfAcciones {
                 Toast.LENGTH_LONG
             ).show()
         } catch (error: Exception) {
+            Log.e("ReciboPdf", "Error al visualizar el PDF", error)
             Toast.makeText(
                 context,
                 "No se pudo generar o abrir el recibo PDF.",
@@ -101,6 +103,7 @@ object ReciboPdfAcciones {
                 )
             )
         } catch (error: Exception) {
+            Log.e("ReciboPdf", "Error al compartir el PDF", error)
             Toast.makeText(
                 context,
                 "No se pudo generar o compartir el recibo PDF.",

@@ -5,8 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import com.example.gestionalquileres.domain.model.IngresoMensual
-import com.example.gestionalquileres.domain.sumarMontos
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,8 +38,12 @@ import androidx.compose.ui.unit.dp
 import com.example.gestionalquileres.domain.comoMonto
 import com.example.gestionalquileres.domain.model.CobranzaMes
 import com.example.gestionalquileres.domain.model.Deudor
+import com.example.gestionalquileres.domain.model.IngresoMensual
 import com.example.gestionalquileres.domain.model.ResumenGeneral
+import com.example.gestionalquileres.domain.sumarMontos
 import com.example.gestionalquileres.ui.common.AppTopBar
+import com.example.gestionalquileres.ui.common.BotonSincronizar
+import com.example.gestionalquileres.ui.common.rememberVersionDatos
 import com.example.gestionalquileres.ui.theme.ExitoVerde
 import java.time.YearMonth
 import java.time.format.TextStyle
@@ -54,6 +56,8 @@ fun DashboardScreen(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val versionDatos = rememberVersionDatos()
+    LaunchedEffect(versionDatos) { viewModel.recargar() }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(uiState.errorMessage) {
@@ -68,12 +72,7 @@ fun DashboardScreen(
         topBar = {
             AppTopBar(
                 titulo = "Dashboard",
-                onVolver = onVolver,
-                actions = {
-                    IconButton(onClick = viewModel::recargar) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Actualizar")
-                    }
-                }
+                actions = { BotonSincronizar() }
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }

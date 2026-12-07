@@ -3,62 +3,50 @@ package com.example.gestionalquileres.data.repository
 import com.example.gestionalquileres.data.local.dao.ReciboDao
 import com.example.gestionalquileres.data.local.entity.ReciboEntity
 import com.example.gestionalquileres.data.network.NetworkMonitor
-import com.example.gestionalquileres.data.remote.ActualizarEstadoRequest
-import com.example.gestionalquileres.data.remote.ApiService
 import com.example.gestionalquileres.data.remote.ReciboDto
 import com.example.gestionalquileres.data.remote.safeApiCall
 import com.example.gestionalquileres.data.sync.SyncManager
 import com.example.gestionalquileres.domain.model.AppResult
-import com.example.gestionalquileres.domain.model.Recibo
-import com.example.gestionalquileres.domain.repository.ReciboRepository
-import java.util.UUID
-import javax.inject.Inject
 import com.example.gestionalquileres.domain.model.CursorPagina
 import com.example.gestionalquileres.domain.model.EstadoPago
 import com.example.gestionalquileres.domain.model.FiltroRecibos
 import com.example.gestionalquileres.domain.model.Pagina
+import com.example.gestionalquileres.domain.model.Recibo
+import com.example.gestionalquileres.domain.repository.ReciboRepository
+import com.example.gestionalquileres.notificaciones.IdsNotificacion
+import com.example.gestionalquileres.notificaciones.NotificacionHelper
+import com.example.gestionalquileres.data.remote.Colecciones
+import com.example.gestionalquileres.data.remote.FirestoreRemoteDataSource
+import java.time.YearMonth
+import javax.inject.Inject
 
 class ReciboRepositoryImpl @Inject constructor(
-    private val apiService: ApiService,
+    private val remote: FirestoreRemoteDataSource,
     private val reciboDao: ReciboDao,
     private val networkMonitor: NetworkMonitor,
-    private val syncManager: SyncManager
+    private val syncManager: SyncManager,
+    private val notificacionHelper: NotificacionHelper
 ) : ReciboRepository {
 
-    private data class CursorReciboId(val ultimoId: String) : CursorPagina
+    /** Última fila vista: número del recibo (REC-00012 → 12) + id como desempate. */
+    private data class CursorRecibo(val numero: Int, val idRecibo: String) : CursorPagina
+
+    private fun Recibo.numeroOrden(): Int = numeroUnico.removePrefix("REC-").toIntOrNull() ?: 0
 
     override suspend fun generarYGuardarRecibo(reciboParcial: Recibo): AppResult<Recibo> {
         return safeApiCall {
-            val idGenerado = reciboParcial.idRecibo.ifBlank { UUID.randomUUID().toString() }
-            val online = networkMonitor.isCurrentlyOnline()
+            val idGenerado = reciboParcial.idRecibo.ifBlank { remote.nuevoId(Colecciones.RECIBOS) }
 
-            val numeroGenerado = reciboParcial.numeroUnico.ifBlank {
-                if (online) {
-                    val recibosExistentes = runCatching { apiService.obtenerRecibos() }.getOrDefault(emptyList())
-                    val maxNumero = recibosExistentes.mapNotNull { dto ->
-                        dto.numeroUnico?.removePrefix("REC-")?.toIntOrNull()
-                    }.maxOrNull() ?: 0
-                    val siguiente = maxOf(recibosExistentes.size, maxNumero) + 1
-                    "REC-${siguiente.toString().padStart(5, '0')}"
-                } else {
-                    val locales = reciboDao.obtenerTodos()
-                    val maxLocal = locales.mapNotNull { entity ->
-                        entity.numeroUnico.removePrefix("REC-").toIntOrNull()
-                    }.maxOrNull() ?: 0
-                    val siguiente = maxOf(locales.size, maxLocal) + 1
-                    "REC-${siguiente.toString().padStart(5, '0')}"
-                }
-            }
-
-            if (online) {
+            if (networkMonitor.isCurrentlyOnline()) {
+                // Si numeroUnico viene vacío, el data source lo asigna en una transacción atómica.
                 val dtoAEnviar = ReciboDto(
-                    idRecibo = null,
+                    idRecibo = idGenerado,
                     nombreInquilino = reciboParcial.nombreInquilino,
                     dniInquilino = reciboParcial.dniInquilino,
                     direccionInmueble = reciboParcial.direccionInmueble,
                     distritoInmueble = reciboParcial.distritoInmueble,
                     nombreUnidad = reciboParcial.nombreUnidad,
-                    numeroUnico = numeroGenerado,
+                    numeroUnico = reciboParcial.numeroUnico.ifBlank { null },
                     idContrato = reciboParcial.idContrato.ifBlank { null },
                     fechaEmision = reciboParcial.fechaEmision,
                     rentaBase = reciboParcial.rentaBase,
@@ -70,14 +58,16 @@ class ReciboRepositoryImpl @Inject constructor(
                     estadoPago = reciboParcial.estadoPago
                 )
 
-                val dtoCreado = apiService.generarRecibo(dtoAEnviar).first()
-                val dominioCreado = dtoCreado.aDomain().copy(
-                    idRecibo = dtoCreado.idRecibo?.takeIf { it.isNotBlank() } ?: idGenerado,
-                    numeroUnico = dtoCreado.numeroUnico?.takeIf { it.isNotBlank() } ?: numeroGenerado
-                )
+                val dtoCreado = remote.guardarReciboConNumero(dtoAEnviar)
+                val dominioCreado = dtoCreado.aDomain().copy(idRecibo = idGenerado)
                 reciboDao.upsert(dominioCreado.toEntity(syncStatus = "SYNCED"))
                 dominioCreado
             } else {
+                val numeroGenerado = reciboParcial.numeroUnico.ifBlank {
+                    val siguiente = maxOf(reciboDao.contar(), reciboDao.maxNumeroRecibo()) + 1
+                    "REC-${siguiente.toString().padStart(5, '0')}"
+                }
+
                 val reciboOffline = reciboParcial.copy(
                     idRecibo = idGenerado,
                     numeroUnico = numeroGenerado
@@ -95,24 +85,15 @@ class ReciboRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun obtenerTodosLosRecibos(): AppResult<List<Recibo>> {
+    override suspend fun obtenerParaAlertas(mes: YearMonth): AppResult<List<Recibo>> {
         return safeApiCall {
-            if (networkMonitor.isCurrentlyOnline()) {
-                runCatching { syncManager.sincronizarTodo() }
-                val remotos = apiService.obtenerRecibos()
-                val entidades = remotos.mapIndexedNotNull { idx, dto ->
-                    val id = dto.idRecibo?.takeIf { it.isNotBlank() }
-                        ?: dto.numeroUnico?.takeIf { it.isNotBlank() }
-                        ?: "recibo_remoto_$idx"
-                    dto.aDomain().copy(idRecibo = id).toEntity(syncStatus = "SYNCED")
-                }
-                reciboDao.upsertAll(entidades)
-                val idsRemotos = entidades.map { it.idRecibo }
-                if (idsRemotos.isNotEmpty()) {
-                    reciboDao.eliminarObsoletosSincronizados(idsRemotos)
-                }
-            }
-            reciboDao.obtenerTodos().map { it.toDomain() }
+            reciboDao.obtenerParaAlertas(mes.toString()).map { it.toDomain() }
+        }
+    }
+
+    override suspend fun obtenerRecientes(limite: Int): AppResult<List<Recibo>> {
+        return safeApiCall {
+            reciboDao.obtenerRecientes(limite).map { it.toDomain() }
         }
     }
 
@@ -122,67 +103,38 @@ class ReciboRepositoryImpl @Inject constructor(
         despues: CursorPagina?
     ): AppResult<Pagina<Recibo>> {
         return safeApiCall {
-            val todos = when (val res = obtenerTodosLosRecibos()) {
-                is AppResult.Exito -> res.valor
-                is AppResult.Error -> throw res.excepcion
-            }
-
-            val numeroBuscado = filtro.numero?.trim()?.takeIf { it.isNotEmpty() }
-            val filtrados = if (numeroBuscado != null) {
-                todos.filter { recibo ->
-                    recibo.numeroUnico.equals(numeroBuscado, ignoreCase = true)
-                }
-            } else {
-                todos.filter { recibo ->
-                    val coincideContrato = filtro.idContrato.isNullOrBlank() ||
-                            recibo.idContrato == filtro.idContrato
-
-                    val coincideEstado = filtro.estado == null ||
-                            recibo.estadoPago.equals(filtro.estado.valor, ignoreCase = true) ||
-                            recibo.estadoPago.equals(filtro.estado.name, ignoreCase = true)
-
-                    val fechaRecibo = recibo.fechaEmision.take(10)
-                    val desdeFiltro = filtro.desde?.trim()?.takeIf { it.isNotEmpty() }
-                    val hastaFiltro = filtro.hasta?.trim()?.takeIf { it.isNotEmpty() }
-
-                    val coincideDesde = desdeFiltro == null ||
-                            (fechaRecibo.length == 10 && fechaRecibo >= desdeFiltro)
-
-                    val coincideHasta = hastaFiltro == null ||
-                            (fechaRecibo.length == 10 && fechaRecibo <= hastaFiltro)
-
-                    coincideContrato && coincideEstado && coincideDesde && coincideHasta
-                }
-            }
-
-            val ordenados = filtrados.sortedByDescending { it.idRecibo }
-            val cursorId = (despues as? CursorReciboId)?.ultimoId
-            val inicioIndex = if (cursorId != null) {
-                val idx = ordenados.indexOfFirst { it.idRecibo == cursorId }
-                if (idx >= 0) idx + 1 else 0
-            } else {
-                0
-            }
-
             val tamano = limite.coerceAtLeast(1)
-            val rebanada = if (inicioIndex < ordenados.size) {
-                ordenados.drop(inicioIndex).take(tamano + 1)
-            } else {
-                emptyList()
-            }
+            val numeroBuscado = filtro.numero?.trim()?.takeIf { it.isNotEmpty() }
 
-            val hayMas = rebanada.size > tamano
-            val itemsPagina = if (hayMas) rebanada.take(tamano) else rebanada
-            val siguienteCursor = if (hayMas && itemsPagina.isNotEmpty()) {
-                CursorReciboId(ultimoId = itemsPagina.last().idRecibo)
+            if (numeroBuscado != null) {
+                // Búsqueda por número exacto: ignora los demás filtros, sin siguiente página.
+                Pagina(
+                    items = reciboDao.buscarPorNumero(numeroBuscado, tamano).map { it.toDomain() },
+                    siguiente = null
+                )
             } else {
-                null
-            }
+                val cursor = despues as? CursorRecibo
+                val filas = reciboDao.obtenerPagina(
+                    idContrato = filtro.idContrato?.takeIf { it.isNotBlank() },
+                    estado = when (filtro.estado) {
+                        EstadoPago.PAGADO -> 1
+                        EstadoPago.PENDIENTE -> 0
+                        null -> null
+                    },
+                    desde = filtro.desde?.trim()?.takeIf { it.isNotEmpty() },
+                    hasta = filtro.hasta?.trim()?.takeIf { it.isNotEmpty() },
+                    ultimoNumero = cursor?.numero,
+                    ultimoId = cursor?.idRecibo,
+                    limite = tamano + 1 // una fila de más: si llega, existe otra página
+                ).map { it.toDomain() }
 
-            Pagina(
-                items = itemsPagina,
-                siguiente = siguienteCursor
-            )
+                val hayMas = filas.size > tamano
+                val items = if (hayMas) filas.take(tamano) else filas
+                Pagina(
+                    items = items,
+                    siguiente = if (hayMas) CursorRecibo(items.last().numeroOrden(), items.last().idRecibo) else null
+                )
+            }
         }
     }
 
@@ -192,7 +144,7 @@ class ReciboRepositoryImpl @Inject constructor(
     ): AppResult<Unit> {
         val esValido = nuevoEstado.equals(EstadoPago.PENDIENTE.valor, ignoreCase = true) ||
                 nuevoEstado.equals(EstadoPago.PAGADO.valor, ignoreCase = true) ||
-                nuevoEstado.equals("COBRADO", ignoreCase = true)
+                nuevoEstado.equals("COBRADO", ignoreCase = true) // Valida estados permitidos incluyendo alias ("COBRADO").
 
         if (!esValido) {
             return AppResult.Error(IllegalArgumentException("El estado del recibo no es válido."))
@@ -204,32 +156,35 @@ class ReciboRepositoryImpl @Inject constructor(
 
         return safeApiCall {
             if (networkMonitor.isCurrentlyOnline()) {
-                apiService.actualizarEstadoPago(
-                    idFiltro = "eq.$idRecibo",
-                    body = ActualizarEstadoRequest(nuevoEstado)
-                )
+                remote.actualizarEstadoPago(idRecibo, nuevoEstado)
                 val actual = reciboDao.obtenerPorId(idRecibo)
                 if (actual != null) {
-                    reciboDao.upsert(actual.copy(estadoPago = nuevoEstado, syncStatus = "SYNCED"))
+                    reciboDao.upsert(actual.copy(estadoPago = nuevoEstado, syncStatus = "SYNCED")) // Sincroniza el nuevo estado en Room como "SYNCED".
                 }
             } else {
                 val actual = reciboDao.obtenerPorId(idRecibo)
-                    ?: throw IllegalStateException("No se encontró el recibo local para actualizar offline.")
+                    ?: throw IllegalStateException("No se encontró el recibo local para actualizar offline.") // Evita encolar un update huérfano si el registro no existe en Room.
                 val actualizadoEntity = actual.copy(
                     estadoPago = nuevoEstado,
-                    syncStatus = "PENDING_UPDATE"
+                    syncStatus = "PENDING_UPDATE" // Marca la actualización como pendiente para sincronizar cuando haya conexión.
                 )
                 reciboDao.upsert(actualizadoEntity)
-                syncManager.encolarOperacion(
+                syncManager.encolarOperacion( // Encola la operación UPDATE en SyncManager para su envío posterior.
                     entityType = "RECIBO",
                     operationType = "UPDATE",
                     entityId = idRecibo,
                     payload = actualizadoEntity
                 )
             }
+
+            // Si el recibo quedó pagado, ya no hace falta su aviso en la barra de notificaciones.
+            if (EstadoPago.desde(nuevoEstado) == EstadoPago.PAGADO) {
+                notificacionHelper.cancelar(IdsNotificacion.deRecibo(idRecibo))
+            }
         }
     }
 
+    // Mapea el DTO de red al modelo de dominio normalizando campos anulables a valores por defecto seguros.
     private fun ReciboDto.aDomain(): Recibo {
         return Recibo(
             idRecibo = idRecibo ?: "",
@@ -251,6 +206,7 @@ class ReciboRepositoryImpl @Inject constructor(
         )
     }
 
+    // Convierte la entidad persistida en Room hacia el modelo de dominio usado por ViewModel y UI.
     private fun ReciboEntity.toDomain(): Recibo {
         return Recibo(
             idRecibo = idRecibo,
@@ -272,6 +228,7 @@ class ReciboRepositoryImpl @Inject constructor(
         )
     }
 
+    // Transforma el modelo de dominio a entidad de Room adjuntando el estado de sincronización ("SYNCED", "PENDING_CREATE", "PENDING_UPDATE").
     private fun Recibo.toEntity(syncStatus: String): ReciboEntity {
         return ReciboEntity(
             idRecibo = idRecibo,

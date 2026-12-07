@@ -2,9 +2,9 @@ package com.example.gestionalquileres.ui.inquilinos
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.gestionalquileres.domain.model.FotoRepository
 import com.example.gestionalquileres.data.repository.InquilinoRepositoryImpl
 import com.example.gestionalquileres.domain.model.AppResult
+import com.example.gestionalquileres.domain.model.FotoRepository
 import com.example.gestionalquileres.domain.model.Inquilino
 import com.example.gestionalquileres.domain.model.TipoFoto
 import com.example.gestionalquileres.domain.model.onFailure
@@ -59,8 +59,11 @@ class InquilinoViewModel @Inject constructor(
     fun actualizarTipoBusqueda(tipo: TipoBusquedaInquilino) =
         _uiState.update { it.copy(tipoBusqueda = tipo) }
 
-    fun buscar() = _uiState.update {
-        it.copy(filtroAplicado = it.textoBusqueda.trim(), tipoFiltroAplicado = it.tipoBusqueda)
+    fun buscar() {
+        val texto = _uiState.value.textoBusqueda.trim()
+        _uiState.update { it.copy(filtroAplicado = texto, tipoFiltroAplicado = it.tipoBusqueda) }
+        // La búsqueda ignora tildes y se hace en memoria: necesita la lista completa.
+        if (texto.isNotEmpty()) obtenerTodos()
     }
 
     fun mostrarTodos() {
@@ -73,18 +76,61 @@ class InquilinoViewModel @Inject constructor(
     fun obtenerTodos() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+            val buscando = _uiState.value.filtroAplicado.isNotBlank()
 
-            repository.obtenerTodos()
-                .onSuccess { lista ->
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            inquilinos = lista.distinctBy { item -> item.idInquilino }
+            if (buscando) {
+                // Con búsqueda activa: lista completa (una sola consulta local).
+                repository.obtenerTodos()
+                    .onSuccess { lista ->
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                inquilinos = lista.distinctBy { item -> item.idInquilino },
+                                siguientePagina = null
+                            )
+                        }
+                    }
+                    .onFailure { error -> mostrarError(error, "No se pudieron obtener los inquilinos.") }
+            } else {
+                // Sin búsqueda: solo la primera página.
+                repository.obtenerPagina()
+                    .onSuccess { pagina ->
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                inquilinos = pagina.items.distinctBy { item -> item.idInquilino },
+                                siguientePagina = pagina.siguiente
+                            )
+                        }
+                    }
+                    .onFailure { error -> mostrarError(error, "No se pudieron obtener los inquilinos.") }
+            }
+        }
+    }
+
+    fun cargarMas() {
+        val cursor = _uiState.value.siguientePagina ?: return
+        if (_uiState.value.cargandoMas) return
+        _uiState.update { it.copy(cargandoMas = true) }
+
+        viewModelScope.launch {
+            repository.obtenerPagina(despues = cursor)
+                .onSuccess { pagina ->
+                    _uiState.update { estado ->
+                        estado.copy(
+                            cargandoMas = false,
+                            inquilinos = (estado.inquilinos + pagina.items).distinctBy { it.idInquilino },
+                            siguientePagina = pagina.siguiente
                         )
                     }
                 }
                 .onFailure { error ->
-                    mostrarError(error, "No se pudieron obtener los inquilinos.")
+                    _uiState.update {
+                        it.copy(
+                            cargandoMas = false,
+                            errorMessage = error.message ?: "No se pudieron cargar más inquilinos."
+                        )
+                    }
                 }
         }
     }

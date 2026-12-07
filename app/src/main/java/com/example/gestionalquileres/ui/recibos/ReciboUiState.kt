@@ -17,11 +17,11 @@ data class ReciboUiState(
     val contratosActivos: List<Contrato> = emptyList(),
 
     // Paginación y filtros del historial
-    val filtro: FiltroRecibos = FiltroRecibos(),
-    val siguientePagina: CursorPagina? = null,
-    val cargandoMas: Boolean = false,
+    val filtro: FiltroRecibos = FiltroRecibos(), // Guarda el estado actual de los filtros aplicados, inicializado vacío/por defecto.
+    val siguientePagina: CursorPagina? = null, // Guarda el cursor/referencia de la siguiente página de datos; es `null` cuando no hay más páginas por pedir.
+    val cargandoMas: Boolean = false, //indica si en ese preciso instante se está descargando el siguiente bloque de recibos.
 
-    // Recibo cuyo estado de pago se está actualizando (evita doble toque)
+    // Guarda el id del recibo cuyo estado se está cambiando en ese momento
     val idReciboActualizando: String? = null,
 
     // Controles de UI y filtros rápidos
@@ -29,31 +29,31 @@ data class ReciboUiState(
     val textoBusqueda: String = "",
     val filtroEstado: String = FILTRO_TODOS
 ) {
-    companion object {
-        const val FILTRO_TODOS = "Todos"
-        const val FILTRO_PENDIENTES = "Pendientes"
-        const val FILTRO_COBRADOS = "Cobrados"
+    companion object { // Bloque estático asociado a la clase
+        const val FILTRO_TODOS = "Todos" // Constante de texto para representar el filtro sin restricción de cobro.
+        const val FILTRO_PENDIENTES = "Pendientes" // Constante para filtrar recibos aún no cobrados.
+        const val FILTRO_COBRADOS = "Cobrados" // Constante para filtrar recibos ya pagados/cobrados.
     }
 
-    val hayMas: Boolean
-        get() = siguientePagina != null
+    val hayMas: Boolean // Propiedad calculada (getter) que indica si existen más páginas de recibos por cargar.
+        get() = siguientePagina != null // Devuelve true si `siguientePagina` no es nulo; false cuando ya no hay más páginas.
 
-    val recibosFiltrados: List<Recibo>
-        get() {
-            val texto = textoBusqueda.trim()
+    /*val recibosFiltrados: List<Recibo> // Propiedad calculada que devuelve la lista de recibos aplicando filtros y búsqueda.
+        get() { // Se evalúa cada vez que se lee `recibosFiltrados`.
+            val texto = textoBusqueda.trim() // Toma el texto de búsqueda y elimina espacios en blanco al inicio y final.
 
-            return recibos.filter { recibo ->
-                val coincideEstado = when (filtroEstado) {
-                    FILTRO_PENDIENTES -> recibo.estado() == EstadoPago.PENDIENTE
-                    FILTRO_COBRADOS -> recibo.estado() == EstadoPago.PAGADO
-                    else -> true
-                }
+            return recibos.filter { recibo -> // Filtra la colección completa `recibos` conservando solo los que cumplan las condiciones.
+                val coincideEstado = when (filtroEstado) { // Evalúa el filtro de estado seleccionado actualmente.
+                    FILTRO_PENDIENTES -> recibo.estado() == EstadoPago.PENDIENTE // Coincide si el recibo está pendiente de pago.
+                    FILTRO_COBRADOS -> recibo.estado() == EstadoPago.PAGADO // Coincide si el recibo ya fue pagado.
+                    else -> true // Para "Todos" o cualquier otro valor, no restringe por estado.
+                } // Cierra el bloque when del estado.
 
-                val coincideBusqueda = texto.isBlank() ||
-                        recibo.numeroUnico.contains(other = texto, ignoreCase = true) ||
-                        recibo.idContrato.contains(other = texto, ignoreCase = true)
+                val coincideBusqueda = texto.isBlank() || // Coincide si no se escribió texto de búsqueda...
+                        recibo.numeroUnico.contains(other = texto, ignoreCase = true) || // ...o si el número único contiene el texto (sin distinguir mayúsculas/minúsculas)...
+                        recibo.idContrato.contains(other = texto, ignoreCase = true) // ...o si el ID de contrato contiene el texto (sin distinguir mayúsculas/minúsculas).
 
-                coincideEstado && coincideBusqueda
+                coincideEstado && coincideBusqueda // El recibo pasa el filtro solo si cumple tanto el estado como la búsqueda.
             }
-        }
+        }*/
 }

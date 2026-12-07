@@ -1,5 +1,6 @@
 package com.example.gestionalquileres.ui.inquilinos
 
+import com.example.gestionalquileres.domain.model.CursorPagina
 import com.example.gestionalquileres.domain.model.Inquilino
 import com.example.gestionalquileres.domain.normalizarBusqueda
 
@@ -17,6 +18,10 @@ data class InquilinoUiState(
     val inquilinoSeleccionado: Inquilino? = null,       // Para editar
     val inquilinoDarDeBaja: Inquilino? = null,          // Alerta de baja
     val inquilinoInactivoDetectado: Inquilino? = null,  // Alerta de reactivación
+
+    // Paginación
+    val siguientePagina: CursorPagina? = null,   // null = ya no hay más páginas
+    val cargandoMas: Boolean = false,
 
     // Buscador
     val tipoBusqueda: TipoBusquedaInquilino = TipoBusquedaInquilino.NOMBRE,
@@ -42,4 +47,6 @@ data class InquilinoUiState(
                     inquilinos.filter { it.dni.contains(consulta) }
             }
         }
+
+    val hayMas: Boolean get() = siguientePagina != null
 }

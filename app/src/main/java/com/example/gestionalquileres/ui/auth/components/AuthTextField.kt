@@ -5,8 +5,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -17,6 +17,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.gestionalquileres.ui.common.accionDeEnter
+import com.example.gestionalquileres.ui.theme.PrimaryBlue
 import com.example.gestionalquileres.ui.common.teclasDeFormulario
 
 /**
@@ -40,7 +41,7 @@ fun AuthTextField(
 ) {
     val enter = accionDeEnter(imeAction, onDone)
 
-    OutlinedTextField(
+    TextField(
         value = value,
         onValueChange = onValueChange,
         label = { Text(label, style = MaterialTheme.typography.bodyLarge) },
@@ -56,14 +57,23 @@ fun AuthTextField(
             .fillMaxWidth()
             .teclasDeFormulario(enter),
         textStyle = MaterialTheme.typography.bodyLarge,
-        colors = OutlinedTextFieldDefaults.colors(
+        colors = TextFieldDefaults.colors(
+            // Fondo siempre blanco, así el texto y la etiqueta se leen igual en cualquier tema
             focusedContainerColor = Color.White,
             unfocusedContainerColor = Color.White,
             disabledContainerColor = Color.White,
-            unfocusedBorderColor = Color.White,
-            focusedBorderColor = Color.White,
-            unfocusedLabelColor = Color.Gray,
-            focusedLabelColor = Color.White
+            // Sin la línea inferior del TextField: se ve como una caja blanca redondeada
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+            disabledIndicatorColor = Color.Transparent,
+            errorIndicatorColor = Color.Transparent,
+            // Etiqueta: gris oscuro en reposo y azul al enfocar (ambos legibles sobre blanco)
+            unfocusedLabelColor = Color(0xFF555555),
+            focusedLabelColor = PrimaryBlue,
+            // Texto escrito y cursor oscuros, para que no se pierdan en modo oscuro
+            focusedTextColor = Color.Black,
+            unfocusedTextColor = Color.Black,
+            cursorColor = PrimaryBlue
         )
     )
 }

@@ -1,6 +1,8 @@
 package com.example.gestionalquileres.data.remote
 
 import com.google.gson.annotations.SerializedName
+import com.google.firebase.firestore.ServerTimestamp
+import java.util.Date
 
 data class ContratoDto(
     @SerializedName("id") val id: String? = null,
@@ -15,5 +17,8 @@ data class ContratoDto(
     @SerializedName("precioRentaAcordado") val precioRentaAcordado: Double = 0.0,
     @SerializedName("fechaInicio") val fechaInicio: String = "",
     @SerializedName("fechaFin") val fechaFin: String = "",
-    @SerializedName("active") val active: Boolean = true
+    @SerializedName("active") val active: Boolean = true,
+    @SerializedName("ingresoMensualInquilino") val ingresoMensualInquilino: Double = 0.0,
+    // Hora del servidor de la última escritura. Siempre null al ESCRIBIR: Firestore la rellena sola.
+    @get:ServerTimestamp @SerializedName("updatedAt") val updatedAt: Date? = null
 )

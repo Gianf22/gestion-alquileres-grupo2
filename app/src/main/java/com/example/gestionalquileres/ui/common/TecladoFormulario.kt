@@ -53,3 +53,19 @@ fun Modifier.teclasDeFormulario(accionEnter: () -> Unit): Modifier {
         }
     }
 }
+
+
+/**
+ * Envuelve [accion] para que primero oculte el teclado y quite el foco del campo,
+ * y luego la ejecute. Sirve para los botones/teclas de "Buscar".
+ */
+@Composable
+fun accionOcultandoTeclado(accion: () -> Unit): () -> Unit {
+    val focusManager = LocalFocusManager.current
+    val teclado = LocalSoftwareKeyboardController.current
+    return {
+        teclado?.hide()
+        focusManager.clearFocus()
+        accion()
+    }
+}

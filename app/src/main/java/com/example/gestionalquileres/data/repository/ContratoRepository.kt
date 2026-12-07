@@ -1,67 +1,113 @@
 package com.example.gestionalquileres.data.repository
 
 import android.content.Context
+import com.example.gestionalquileres.data.local.dao.ContratoDao
+import com.example.gestionalquileres.data.local.entity.ContratoEntity
 import com.example.gestionalquileres.data.network.NetworkMonitor
-import com.example.gestionalquileres.data.remote.ActualizarOcupacionRequest
-import com.example.gestionalquileres.data.remote.ApiService
 import com.example.gestionalquileres.data.remote.ContratoDto
+import com.example.gestionalquileres.data.remote.FirestoreRemoteDataSource
 import com.example.gestionalquileres.data.remote.safeApiCall
 import com.example.gestionalquileres.domain.model.AppResult
 import com.example.gestionalquileres.domain.model.Contrato
 import com.example.gestionalquileres.domain.model.CursorPagina
 import com.example.gestionalquileres.domain.model.Pagina
-import com.example.gestionalquileres.domain.model.TAMANO_PAGINA
 import com.example.gestionalquileres.domain.repository.ContratoRepository
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
 import dagger.hilt.android.qualifiers.ApplicationContext
+import com.example.gestionalquileres.data.remote.Colecciones
+import com.example.gestionalquileres.data.sync.SyncCursorStore
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import javax.inject.Inject
+import javax.inject.Singleton
 
+/**
+ * Los contratos se leen SIEMPRE de Room. Solo se escriben tras una operación online
+ * (crear / finalizar) o cuando SincronizadorDatos reemplaza la tabla desde Firestore.
+ */
+@Singleton
 class ContratoRepositoryImpl @Inject constructor(
-    private val apiService: ApiService,
+    private val remote: FirestoreRemoteDataSource,
+    private val contratoDao: ContratoDao,
     private val networkMonitor: NetworkMonitor,
-    private val gson: Gson,
+    private val cursores: SyncCursorStore,
     @ApplicationContext private val context: Context
 ) : ContratoRepository {
 
-    private val prefs by lazy {
-        context.getSharedPreferences("contratos_cache_prefs", Context.MODE_PRIVATE)
-    }
-    private val cacheMutex = Mutex()
-    private var contratosEnMemoria: List<Contrato>? = null
-
-    companion object {
-        private const val KEY_CONTRATOS_JSON = "contratos_cache_json"
-    }
+    private val descargaMutex = Mutex()
+    @Volatile private var descargaInicialHecha = false
 
     private data class CursorContratoId(val ultimoId: String) : CursorPagina
 
-    private suspend fun guardarCache(lista: List<Contrato>) {
-        cacheMutex.withLock {
-            contratosEnMemoria = lista
-            prefs.edit().putString(KEY_CONTRATOS_JSON, gson.toJson(lista)).apply()
+    // ───────────────────────── Sincronización ─────────────────────────
+
+    /** Descarga los contratos y reemplaza la tabla local en una transacción. Solo lo llama SincronizadorDatos. */
+    suspend fun refrescarDesdeRemoto() {
+        val remotos = remote.obtenerContratos().map { it.aDomain().toEntity() }
+        contratoDao.reemplazarTodos(remotos)
+        descargaInicialHecha = true
+        limpiarCacheAntigua()
+    }
+
+    /** Sincronización de contratos: completa (reemplaza la tabla) o solo los cambios desde el último cursor. */
+    suspend fun sincronizarDesdeRemoto(claveUsuario: String, completa: Boolean) {
+        val cursor = cursores.cursorParaSincronizar(claveUsuario, Colecciones.CONTRATOS, completa) {
+            contratoDao.contar()
+        }
+
+        if (cursor == null) {
+            val remotos = remote.obtenerContratos()
+            contratoDao.reemplazarTodos(remotos.map { it.aDomain().toEntity() })
+            cursores.guardarCursor(
+                claveUsuario, Colecciones.CONTRATOS,
+                remotos.mapNotNull { it.updatedAt?.time }.maxOrNull() ?: 0L
+            )
+        } else {
+            val cambios = remote.obtenerContratosModificados(cursores.inicioDeConsulta(cursor))
+            contratoDao.insertarTodos(cambios.map { it.aDomain().toEntity() }) // incluye los finalizados
+            cursores.guardarCursor(
+                claveUsuario, Colecciones.CONTRATOS,
+                maxOf(cursor, cambios.mapNotNull { it.updatedAt?.time }.maxOrNull() ?: cursor)
+            )
+        }
+        descargaInicialHecha = true
+        limpiarCacheAntigua()
+    }
+
+    /**
+     * Primera vez (p. ej. justo tras la migración, con la tabla vacía): descarga una sola vez
+     * si hay internet. Después las lecturas nunca van a la red.
+     */
+    private suspend fun asegurarDatosIniciales() {
+        if (descargaInicialHecha) return
+        descargaMutex.withLock {
+            if (descargaInicialHecha) return
+            if (contratoDao.contar() > 0) {
+                descargaInicialHecha = true
+                return
+            }
+            if (networkMonitor.isCurrentlyOnline()) refrescarDesdeRemoto() // marca descargaInicialHecha
         }
     }
 
-    private suspend fun leerCache(): List<Contrato> {
-        cacheMutex.withLock {
-            contratosEnMemoria?.let { return it }
-            val json = prefs.getString(KEY_CONTRATOS_JSON, null) ?: return emptyList()
-            val tipo = object : TypeToken<List<Contrato>>() {}.type
-            val recuperada: List<Contrato> = runCatching {
-                gson.fromJson<List<Contrato>>(json, tipo)
-            }.getOrNull() ?: emptyList()
-            contratosEnMemoria = recuperada
-            return recuperada
+    /** Vacía la antigua caché JSON de SharedPreferences (ya no se usa). */
+    private fun limpiarCacheAntigua() {
+        runCatching {
+            context.getSharedPreferences("contratos_cache_prefs", Context.MODE_PRIVATE)
+                .edit().clear().apply()
         }
     }
+
+    /** Al cerrar sesión: la próxima sesión debe volver a comprobar si hay datos iniciales. */
+    fun reiniciarEstadoDeDescarga() {
+        descargaInicialHecha = false
+    }
+
+    // ───────────────────────── Escrituras (solo online) ─────────────────────────
 
     override suspend fun registrarContrato(contrato: Contrato): AppResult<Contrato> {
         return safeApiCall {
             val dtoAEnviar = ContratoDto(
-                id = null,
+                id = null, // El id se genera en el data source
                 inmuebleId = contrato.inmuebleId,
                 direccionInmueble = contrato.direccionInmueble,
                 distritoInmueble = contrato.distritoInmueble,
@@ -71,114 +117,18 @@ class ContratoRepositoryImpl @Inject constructor(
                 nombreInquilino = contrato.nombreInquilino,
                 dniInquilino = contrato.dniInquilino,
                 precioRentaAcordado = contrato.precioRentaAcordado,
+                ingresoMensualInquilino = contrato.ingresoMensualInquilino,
                 fechaInicio = contrato.fechaInicio,
                 fechaFin = contrato.fechaFin,
                 active = true
             )
 
-            val dtoCreado = apiService.registrarContrato(dtoAEnviar).first()
+            // Crea el contrato y marca la unidad como ocupada en una sola operación atómica.
+            val dtoCreado = remote.registrarContratoYOcupar(dtoAEnviar)
 
-            if (contrato.unidadId.isNotBlank()) {
-                apiService.actualizarEstadoOcupacion(
-                    unidadIdFiltro = "eq.${contrato.unidadId}",
-                    body = ActualizarOcupacionRequest(estaOcupada = true)
-                )
-            }
-
-            val creadoDominio = dtoCreado.aDomain()
-            val actualCache = leerCache().toMutableList()
-            actualCache.removeAll {
-                it.idContrato == creadoDominio.idContrato ||
-                        (it.unidadId == creadoDominio.unidadId && it.active)
-            }
-            actualCache.add(creadoDominio)
-            guardarCache(actualCache)
-            creadoDominio
-        }
-    }
-
-    override suspend fun obtenerContratosActivos(): AppResult<List<Contrato>> {
-        return safeApiCall {
-            if (networkMonitor.isCurrentlyOnline()) {
-                val remotos = apiService.obtenerContratos()
-                val todosDominio = remotos.map { it.aDomain() }
-                guardarCache(todosDominio)
-                todosDominio.filter { it.active }
-            } else {
-                leerCache().filter { it.active }
-            }
-        }
-    }
-
-    override suspend fun obtenerContratosActivosPagina(
-        limite: Int,
-        despues: CursorPagina?
-    ): AppResult<Pagina<Contrato>> {
-        return safeApiCall {
-            val activos = if (networkMonitor.isCurrentlyOnline()) {
-                val remotos = apiService.obtenerContratos()
-                val todosDominio = remotos.map { it.aDomain() }
-                guardarCache(todosDominio)
-                todosDominio.filter { it.active }
-            } else {
-                leerCache().filter { it.active }
-            }
-
-            val ordenados = activos.sortedByDescending { it.idContrato }
-
-            val cursorId = (despues as? CursorContratoId)?.ultimoId
-            val inicioIndex = if (cursorId != null) {
-                val indiceCursor = ordenados.indexOfFirst { it.idContrato == cursorId }
-                if (indiceCursor >= 0) indiceCursor + 1 else 0
-            } else {
-                0
-            }
-
-            val tamano = limite.coerceAtLeast(1)
-            val rebanada = if (inicioIndex < ordenados.size) {
-                ordenados.drop(inicioIndex).take(tamano + 1)
-            } else {
-                emptyList()
-            }
-
-            val hayMas = rebanada.size > tamano
-            val itemsPagina = if (hayMas) rebanada.take(tamano) else rebanada
-            val siguienteCursor = if (hayMas && itemsPagina.isNotEmpty()) {
-                CursorContratoId(ultimoId = itemsPagina.last().idContrato)
-            } else {
-                null
-            }
-
-            Pagina(
-                items = itemsPagina,
-                siguiente = siguienteCursor
-            )
-        }
-    }
-
-    override suspend fun obtenerContratoActivoPorInquilino(inquilinoId: String): AppResult<Contrato?> {
-        return safeApiCall {
-            if (networkMonitor.isCurrentlyOnline()) {
-                val remotos = apiService.obtenerContratos()
-                val todosDominio = remotos.map { it.aDomain() }
-                guardarCache(todosDominio)
-                todosDominio.firstOrNull { it.inquilinoId == inquilinoId && it.active }
-            } else {
-                leerCache().firstOrNull { it.inquilinoId == inquilinoId && it.active }
-            }
-        }
-    }
-
-    suspend fun obtenerHistorialCompleto(): AppResult<List<Contrato>> {
-        return safeApiCall {
-            if (networkMonitor.isCurrentlyOnline()) {
-                val remotos = apiService.obtenerContratos()
-                val todosDominio = remotos.map { it.aDomain() }
-                guardarCache(todosDominio)
-                todosDominio
-            } else {
-                leerCache()
-            }
+            val creado = dtoCreado.aDomain()
+            contratoDao.registrarActivo(creado.toEntity()) // una fila, no se reescribe todo
+            creado
         }
     }
 
@@ -192,23 +142,56 @@ class ContratoRepositoryImpl @Inject constructor(
         }
 
         return safeApiCall {
-            apiService.finalizarContrato(idFiltro = "eq.$idContrato")
+            // Finaliza el contrato y libera la unidad en una sola operación atómica.
+            remote.finalizarContratoYLiberar(
+                idContrato = idContrato,
+                inmuebleId = inmuebleId,
+                unidadId = unidadId
+            )
+            contratoDao.marcarFinalizado(idContrato)
+        }
+    }
 
-            if (unidadId.isNotBlank()) {
-                apiService.actualizarEstadoOcupacion(
-                    unidadIdFiltro = "eq.$unidadId",
-                    body = ActualizarOcupacionRequest(estaOcupada = false)
-                )
-            }
+    // ───────────────────────── Lecturas (solo Room) ─────────────────────────
 
-            val actualizada = leerCache().map { contrato ->
-                if (contrato.idContrato == idContrato) {
-                    contrato.copy(active = false)
-                } else {
-                    contrato
-                }
-            }
-            guardarCache(actualizada)
+    override suspend fun obtenerContratosActivos(): AppResult<List<Contrato>> {
+        return safeApiCall {
+            asegurarDatosIniciales()
+            contratoDao.obtenerActivos().map { it.toDomain() }
+        }
+    }
+
+    override suspend fun obtenerContratosActivosPagina(
+        limite: Int,
+        despues: CursorPagina?
+    ): AppResult<Pagina<Contrato>> {
+        return safeApiCall {
+            asegurarDatosIniciales()
+
+            val tamano = limite.coerceAtLeast(1)
+            val cursorId = (despues as? CursorContratoId)?.ultimoId
+            val filas = contratoDao.obtenerPaginaActivos(cursorId, tamano + 1).map { it.toDomain() }
+
+            val hayMas = filas.size > tamano
+            val items = if (hayMas) filas.take(tamano) else filas
+            Pagina(
+                items = items,
+                siguiente = if (hayMas) CursorContratoId(items.last().idContrato) else null
+            )
+        }
+    }
+
+    override suspend fun obtenerContratoActivoPorInquilino(inquilinoId: String): AppResult<Contrato?> {
+        return safeApiCall {
+            asegurarDatosIniciales()
+            contratoDao.buscarActivoPorInquilino(inquilinoId)?.toDomain()
+        }
+    }
+
+    suspend fun obtenerHistorialCompleto(): AppResult<List<Contrato>> {
+        return safeApiCall {
+            asegurarDatosIniciales()
+            contratoDao.obtenerTodos().map { it.toDomain() }
         }
     }
 
@@ -216,21 +199,56 @@ class ContratoRepositoryImpl @Inject constructor(
         return safeApiCall { 0 }
     }
 
-    private fun ContratoDto.aDomain(): Contrato {
-        return Contrato(
-            idContrato = id ?: "",
-            inmuebleId = inmuebleId,
-            direccionInmueble = direccionInmueble,
-            distritoInmueble = distritoInmueble,
-            unidadId = unidadId,
-            nombreUnidad = nombreUnidad,
-            inquilinoId = inquilinoId,
-            nombreInquilino = nombreInquilino,
-            dniInquilino = dniInquilino,
-            precioRentaAcordado = precioRentaAcordado,
-            fechaInicio = fechaInicio,
-            fechaFin = fechaFin,
-            active = active
-        )
-    }
+    // ───────────────────────── Mapeos ─────────────────────────
+
+    private fun ContratoDto.aDomain(): Contrato = Contrato(
+        idContrato = id ?: "",
+        inmuebleId = inmuebleId,
+        direccionInmueble = direccionInmueble,
+        distritoInmueble = distritoInmueble,
+        unidadId = unidadId,
+        nombreUnidad = nombreUnidad,
+        inquilinoId = inquilinoId,
+        nombreInquilino = nombreInquilino,
+        dniInquilino = dniInquilino,
+        precioRentaAcordado = precioRentaAcordado,
+        ingresoMensualInquilino = ingresoMensualInquilino,
+        fechaInicio = fechaInicio,
+        fechaFin = fechaFin,
+        active = active
+    )
+
+    private fun Contrato.toEntity() = ContratoEntity(
+        idContrato = idContrato,
+        inmuebleId = inmuebleId,
+        direccionInmueble = direccionInmueble,
+        distritoInmueble = distritoInmueble,
+        unidadId = unidadId,
+        nombreUnidad = nombreUnidad,
+        inquilinoId = inquilinoId,
+        nombreInquilino = nombreInquilino,
+        dniInquilino = dniInquilino,
+        precioRentaAcordado = precioRentaAcordado,
+        ingresoMensualInquilino = ingresoMensualInquilino,
+        fechaInicio = fechaInicio,
+        fechaFin = fechaFin,
+        active = active
+    )
+
+    private fun ContratoEntity.toDomain() = Contrato(
+        idContrato = idContrato,
+        inmuebleId = inmuebleId,
+        direccionInmueble = direccionInmueble,
+        distritoInmueble = distritoInmueble,
+        unidadId = unidadId,
+        nombreUnidad = nombreUnidad,
+        inquilinoId = inquilinoId,
+        nombreInquilino = nombreInquilino,
+        dniInquilino = dniInquilino,
+        precioRentaAcordado = precioRentaAcordado,
+        ingresoMensualInquilino = ingresoMensualInquilino,
+        fechaInicio = fechaInicio,
+        fechaFin = fechaFin,
+        active = active
+    )
 }

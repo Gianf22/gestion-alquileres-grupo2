@@ -2,20 +2,30 @@ package com.example.gestionalquileres.ui.contrato
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.gestionalquileres.domain.repository.ContratoRepository
-import com.example.gestionalquileres.domain.repository.InmuebleRepository
-import com.example.gestionalquileres.domain.repository.InquilinoRepository
-import com.example.gestionalquileres.domain.repository.UnidadAlquilableRepository
+import com.example.gestionalquileres.data.network.RecomendacionRetrofitProvider
+import com.example.gestionalquileres.data.remote.InquilinoRecomendacionDto
+import com.example.gestionalquileres.data.remote.RecomendacionApiService
+import com.example.gestionalquileres.data.remote.RecomendacionRequestDto
+import com.example.gestionalquileres.data.remote.UnidadRecomendacionInputDto
 import com.example.gestionalquileres.domain.comoMonto
 import com.example.gestionalquileres.domain.cumpleSolvencia
 import com.example.gestionalquileres.domain.ingresoMinimoRequerido
 import com.example.gestionalquileres.domain.model.AppResult
 import com.example.gestionalquileres.domain.model.Contrato
+import android.os.SystemClock
+import com.example.gestionalquileres.data.remote.UnidadRecomendadaDto
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.withTimeoutOrNull
 import com.example.gestionalquileres.domain.model.Inmueble
 import com.example.gestionalquileres.domain.model.Inquilino
 import com.example.gestionalquileres.domain.model.UnidadAlquilable
 import com.example.gestionalquileres.domain.model.onFailure
 import com.example.gestionalquileres.domain.model.onSuccess
+import com.example.gestionalquileres.domain.repository.ContratoRepository
+import com.example.gestionalquileres.domain.repository.InmuebleRepository
+import com.example.gestionalquileres.domain.repository.InquilinoRepository
+import com.example.gestionalquileres.domain.repository.UnidadAlquilableRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -39,6 +49,8 @@ class ContratoViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(ContratoUiState())
     val uiState: StateFlow<ContratoUiState> = _uiState.asStateFlow()
 
+    private val recomendacionApi: RecomendacionApiService =
+        RecomendacionRetrofitProvider.apiService
     // ------------------------------------------------------------------
     // Helpers privados
     // ------------------------------------------------------------------
@@ -97,10 +109,22 @@ class ContratoViewModel @Inject constructor(
         }
     }
 
-    /** Datos completos que necesitan los selectores del formulario. Se cargan al abrirlo. */
-    private fun cargarDatosFormulario() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+    private var jobFormulario: Job? = null
+    private var ultimaCargaFormulario = 0L
+    private var ultimoDespertarIA = 0L
+
+    /**
+     * Datos de los selectores. Room responde al instante; las unidades vienen de Firestore y se
+     * cargan SIN bloquear el formulario (cargandoUnidades).
+     * [forzar] = false (precarga): se omite si hubo una carga hace menos de 2 minutos.
+     */
+    private fun cargarDatosFormulario(forzar: Boolean) {
+        if (jobFormulario?.isActive == true) return   // ya hay una carga en curso: se reutiliza
+        val ahora = SystemClock.elapsedRealtime()
+        if (!forzar && ultimaCargaFormulario != 0L && ahora - ultimaCargaFormulario < REFRESCO_PRECARGA_MS) return
+
+        jobFormulario = viewModelScope.launch {
+            _uiState.update { it.copy(errorMessage = null) }
 
             val (contratosResult, inquilinosResult, inmueblesResult) = coroutineScope {
                 val contratos = async { contratoRepository.obtenerContratosActivos() }
@@ -113,19 +137,70 @@ class ContratoViewModel @Inject constructor(
                 inquilinosResult is AppResult.Exito &&
                 inmueblesResult is AppResult.Exito
             ) {
-                val unidadesDisponibles = cargarUnidadesDisponibles(inmueblesResult.valor)
                 _uiState.update {
                     it.copy(
-                        isLoading = false,
                         contratosParaFormulario = contratosResult.valor,
                         listaInquilinos = inquilinosResult.valor,
-                        listaUnidadesDisponibles = unidadesDisponibles
+                        cargandoUnidades = true
                     )
                 }
+                val unidades = cargarUnidadesDisponibles(inmueblesResult.valor)
+                _uiState.update { it.conUnidadesActualizadas(unidades) }
+                ultimaCargaFormulario = SystemClock.elapsedRealtime()
+
+                // Si ya se eligió inquilino mientras cargaban las unidades, se pide la recomendación ahora
+                _uiState.value.inquilinoSeleccionado?.let { onInquilinoSeleccionado(it) }
             } else {
                 fallo("Error al cargar los datos para el formulario de contratos.")
             }
         }
+    }
+
+    /** Aplica la lista fresca de unidades; si la elegida ya no está libre, limpia la selección. */
+    private fun ContratoUiState.conUnidadesActualizadas(
+        unidades: List<Pair<Inmueble, UnidadAlquilable>>
+    ): ContratoUiState {
+        val elegida = unidadSeleccionada
+        val sigueLibre = elegida == null || unidades.any { (_, u) -> u.id == elegida.id }
+        val base = copy(
+            listaUnidadesDisponibles = ordenarUnidades(unidades, inquilinoSeleccionado, recomendaciones),
+            cargandoUnidades = false
+        )
+        return if (sigueLibre) base else base.copy(
+            inmuebleSeleccionado = null,
+            unidadSeleccionada = null,
+            errorMessage = "La unidad elegida ya no está disponible."
+        ).conSolvenciaEvaluada()
+    }
+
+    /** Con IA: por afinidad. Sin IA: por relación ingreso/renta. Sin inquilino: sin reordenar. */
+    private fun ordenarUnidades(
+        unidades: List<Pair<Inmueble, UnidadAlquilable>>,
+        inquilino: Inquilino?,
+        recomendaciones: List<UnidadRecomendadaDto>
+    ): List<Pair<Inmueble, UnidadAlquilable>> = when {
+        inquilino == null -> unidades
+        recomendaciones.isNotEmpty() -> unidades.sortedByDescending { (_, unidad) ->
+            recomendaciones.find { it.idUnidad == unidad.id }?.scoreAfinidad ?: -1.0
+        }
+        else -> unidades.sortedWith(
+            compareByDescending<Pair<Inmueble, UnidadAlquilable>> { (_, unidad) ->
+                inquilino.sueldo >= 2.0 * unidad.precioRenta
+            }.thenByDescending { (_, unidad) ->
+                inquilino.sueldo / unidad.precioRenta.coerceAtLeast(1.0)
+            }
+        )
+    }
+
+    /** Llamar al entrar a Contratos: al abrir el formulario las unidades ya suelen estar listas. */
+    fun precargarFormulario() = cargarDatosFormulario(forzar = false)
+
+    /** Despierta el servicio de IA en segundo plano (como mucho una vez cada 10 min). */
+    fun despertarServicioIA() {
+        val ahora = SystemClock.elapsedRealtime()
+        if (ultimoDespertarIA != 0L && ahora - ultimoDespertarIA < REPETIR_DESPERTAR_MS) return
+        ultimoDespertarIA = ahora
+        viewModelScope.launch { runCatching { recomendacionApi.despertar() } }
     }
 
     /** Pide las unidades de todos los inmuebles a la vez en lugar de una consulta tras otra. */
@@ -163,14 +238,16 @@ class ContratoViewModel @Inject constructor(
                 fechaFin = "",
                 esSolvente = null,
                 mensajeSolvencia = "",
+                recomendaciones = emptyList(),   // evita mostrar puntajes de la vez anterior
                 errorMessage = null
             )
         }
-        cargarDatosFormulario()
+        cargarDatosFormulario(forzar = true)     // siempre refresca, pero sin bloquear el formulario
     }
 
     fun seleccionarInquilino(inquilino: Inquilino) {
         _uiState.update { it.copy(inquilinoSeleccionado = inquilino).conSolvenciaEvaluada() }
+        onInquilinoSeleccionado(inquilino)
     }
 
     fun seleccionarUnidad(inmueble: Inmueble, unidad: UnidadAlquilable) {
@@ -184,7 +261,7 @@ class ContratoViewModel @Inject constructor(
     }
 
     /** La regla vive en domain/Solvencia.kt; aquí solo se arma el estado y el mensaje. */
-    private fun ContratoUiState.conSolvenciaEvaluada(): ContratoUiState {
+    private fun ContratoUiState.conSolvenciaEvaluada(umbralAprobacion: Double = 50.0): ContratoUiState {
         val inquilino = inquilinoSeleccionado
         val unidad = unidadSeleccionada
         if (inquilino == null || unidad == null) {
@@ -192,36 +269,89 @@ class ContratoViewModel @Inject constructor(
         }
 
         val renta = unidad.precioRenta
-        if (renta <= 0.0) {
-            return copy(
-                esSolvente = false,
-                mensajeSolvencia = "La unidad seleccionada no tiene un precio de renta válido (${renta.comoMonto()})."
-            )
+        if (renta <= 0.0 || inquilino.sueldo <= 0.0) {
+            return copy(esSolvente = false, mensajeSolvencia = "Ingreso o renta no válidos.")
         }
 
-        if (inquilino.sueldo <= 0.0) {
-            return copy(
-                esSolvente = false,
-                mensajeSolvencia = "Solvencia Rechazada: ${inquilino.nombre} no tiene un sueldo registrado. " +
-                        "Actualiza sus datos en el módulo Inquilinos."
-            )
+        val recomendacion = recomendaciones.find { it.idUnidad == unidad.id }
+        if (recomendacion != null) {
+            val aprobado = recomendacion.scoreAfinidad >= umbralAprobacion
+            val detalle = if (recomendacion.motivo.isNotBlank()) " · ${recomendacion.motivo}" else ""
+            val mensaje = if (aprobado) {
+                "Aprobado por modelo IA · Afinidad ${recomendacion.scoreAfinidad.toInt()}/100$detalle"
+            } else {
+                "Rechazado por modelo IA · Afinidad ${recomendacion.scoreAfinidad.toInt()}/100$detalle"
+            }
+            return copy(esSolvente = aprobado, mensajeSolvencia = mensaje)
         }
 
-        val sueldo = inquilino.sueldo
-        val minimo = ingresoMinimoRequerido(renta)
-        val esApto = cumpleSolvencia(sueldo, renta)
-        val mensaje = if (esApto) {
-            "Solvencia Aprobada: El sueldo (${sueldo.comoMonto()}) cumple con el requisito mínimo del doble de la renta (${minimo.comoMonto()})."
-        } else {
-            "Solvencia Rechazada: El sueldo (${sueldo.comoMonto()}) no alcanza el doble de la renta requerida (${minimo.comoMonto()})."
-        }
-        return copy(esSolvente = esApto, mensajeSolvencia = mensaje)
+        // Respaldo cuando el modelo IA no está disponible
+        val ratio = inquilino.sueldo / renta.coerceAtLeast(1.0)
+        val esAptoFallback = ratio >= 1.5
+        val mensajeFallback = "Evaluación de respaldo (sin conexión a IA) · Relación ingreso/renta: ${String.format("%.1f", ratio)}x"
+        return copy(esSolvente = esAptoFallback, mensajeSolvencia = mensajeFallback)
     }
 
-    // ------------------------------------------------------------------
-    // Registro y finalización
-    // ------------------------------------------------------------------
+    fun onInquilinoSeleccionado(inquilino: Inquilino) {
+        val disponibles = _uiState.value.listaUnidadesDisponibles
+        if (disponibles.isEmpty()) {
+            // Las unidades aún cargan: al llegar, cargarDatosFormulario vuelve a pedir la recomendación
+            _uiState.update { it.copy(inquilinoSeleccionado = inquilino) }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                inquilinoSeleccionado = inquilino,
+                cargandoRecomendaciones = true,
+                avisoRecomendacion = null
+            )
+        }
 
+        viewModelScope.launch {
+            val request = RecomendacionRequestDto(
+                inquilino = InquilinoRecomendacionDto(
+                    sueldo = inquilino.sueldo,
+                    edad = inquilino.edad
+                ),
+                unidades = disponibles.map { (inmueble, unidad) ->
+                    UnidadRecomendacionInputDto(
+                        id = unidad.id,
+                        precioRenta = unidad.precioRenta,
+                        piso = unidad.piso,
+                        numeroUnidad = unidad.numeroUnidad,
+                        distrito = inmueble.distrito,
+                        numeroPisos = inmueble.numeroPisos,
+                        unidadesPorPiso = inmueble.unidadesPorPiso
+                    )
+                }
+            )
+
+            // Con el servicio dormido puede tardar ~1 min: se espera poco y, si no responde, rige el respaldo local.
+            val respuestas: List<UnidadRecomendadaDto>? = try {
+                withTimeoutOrNull(TIEMPO_MAX_IA_MS) { recomendacionApi.recomendarUnidades(request) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.e("RecomendacionIA", "Fallo al llamar API", e)
+                null
+            }
+            if (respuestas == null) {
+                android.util.Log.w("RecomendacionIA", "Sin respuesta de la IA: se usa la evaluación de respaldo")
+            }
+
+            _uiState.update { estado ->
+                // Si mientras tanto se eligió a otro inquilino, esta respuesta ya no aplica
+                if (estado.inquilinoSeleccionado?.idInquilino != inquilino.idInquilino) return@update estado
+                estado.copy(
+                    listaUnidadesDisponibles = ordenarUnidades(
+                        estado.listaUnidadesDisponibles, inquilino, respuestas.orEmpty()
+                    ),
+                    recomendaciones = respuestas.orEmpty(),
+                    cargandoRecomendaciones = false
+                ).conSolvenciaEvaluada()
+            }
+        }
+    }
     fun registrarContrato() {
         val actual = _uiState.value
         val inquilino = actual.inquilinoSeleccionado
@@ -319,5 +449,11 @@ class ContratoViewModel @Inject constructor(
 
     fun limpiarMensajes() {
         _uiState.update { it.copy(errorMessage = null, successMessage = null) }
+    }
+
+    private companion object {
+        const val TIEMPO_MAX_IA_MS = 15_000L
+        const val REFRESCO_PRECARGA_MS = 2 * 60 * 1000L
+        const val REPETIR_DESPERTAR_MS = 10 * 60 * 1000L
     }
 }

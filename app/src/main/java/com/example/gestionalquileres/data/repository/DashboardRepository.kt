@@ -1,162 +1,111 @@
 package com.example.gestionalquileres.data.repository
 
+import com.example.gestionalquileres.data.local.dao.ContratoDao
+import com.example.gestionalquileres.data.local.dao.FilaEstado
+import com.example.gestionalquileres.data.local.dao.FilaMesEstado
+import com.example.gestionalquileres.data.local.dao.InmuebleDao
+import com.example.gestionalquileres.data.local.dao.ReciboDao
 import com.example.gestionalquileres.domain.model.AppResult
 import com.example.gestionalquileres.domain.model.CobranzaMes
 import com.example.gestionalquileres.domain.model.Deudor
 import com.example.gestionalquileres.domain.model.EstadoPago
-import com.example.gestionalquileres.domain.model.Inmueble
-import com.example.gestionalquileres.domain.model.Recibo
+import com.example.gestionalquileres.domain.model.IngresoMensual
 import com.example.gestionalquileres.domain.model.ResumenGeneral
 import com.example.gestionalquileres.domain.redondearMonto
 import com.example.gestionalquileres.domain.repository.DashboardRepository
-import com.example.gestionalquileres.domain.model.IngresoMensual
-import java.time.YearMonth
 import com.example.gestionalquileres.domain.sumarMontos
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import java.time.YearMonth
 import javax.inject.Inject
 
-/** Tope de recibos pendientes que se leen para armar la lista de mayores deudores. */
-private const val MAX_PENDIENTES_LEIDOS = 500
 private const val TOP_DEUDORES = 5
+private const val SIN_NOMBRE = "Inquilino sin registrar"
 
+/**
+ * Las cifras se calculan en SQL (Room) y llegan ya agrupadas: no se cargan los recibos en memoria.
+ * Los contratos siguen leyéndose de su caché local (aún no están en Room).
+ */
 class DashboardRepositoryImpl @Inject constructor(
-    private val contratoRepository: ContratoRepositoryImpl,
-    private val inmuebleRepository: InmuebleRepositoryImpl,
-    private val reciboRepository: ReciboRepositoryImpl
+    private val contratoDao: ContratoDao,        // antes: ContratoRepositoryImpl
+    private val reciboDao: ReciboDao,
+    private val inmuebleDao: InmuebleDao
 ) : DashboardRepository {
 
-    /** "Cobrado" es el valor antiguo que EstadoPago.desde() ya trata como pagado. */
-    private val estadosPagado = listOf(EstadoPago.PAGADO.valor, "Cobrado")
+    /** El SQL ya agrupa con CriterioEstado: aquí solo llegan "Pagado" y "Pendiente". */
+    private val estadosPagado = setOf(EstadoPago.PAGADO.valor)
+    private val estadosPendiente = setOf(EstadoPago.PENDIENTE.valor)
 
-    private fun List<Recibo>.entre(desde: String, hasta: String): List<Recibo> =
-        filter { recibo ->
-            val fecha = recibo.fechaEmision
-            fecha.isNotBlank() && fecha >= desde && fecha <= hasta
-        }
+    // sumarMontos redondea cada monto y suma con BigDecimal: evita el ruido de coma flotante del SUM de SQL.
+    private fun List<FilaEstado>.cantidadDe(estados: Set<String>): Int =
+        filter { it.estadoPago in estados }.sumOf { it.cantidad }
 
-    private fun List<Recibo>.contarYSumar(): Pair<Int, Double> =
-        size to sumarMontos(*map { it.montoTotal }.toDoubleArray()).redondearMonto()
+    private fun List<FilaEstado>.montoDe(estados: Set<String>): Double =
+        sumarMontos(*filter { it.estadoPago in estados }.map { it.total }.toDoubleArray())
 
-    private suspend fun todosLosRecibos(): List<Recibo> =
-        when (val res = reciboRepository.obtenerTodosLosRecibos()) {
-            is AppResult.Exito -> res.valor
-            is AppResult.Error -> throw res.excepcion
-        }
+    private fun List<FilaMesEstado>.montoDe(mes: String, estados: Set<String>): Double =
+        sumarMontos(*filter { it.mes == mes && it.estadoPago in estados }.map { it.total }.toDoubleArray())
 
     override suspend fun obtenerResumenGeneral(
         fechaInicio: String,
         fechaFin: String
     ): AppResult<ResumenGeneral> = appResultOf {
-        coroutineScope {
-            val recibosDef = async { todosLosRecibos() }
-            val vigentesDef = async {
-                when (val res = contratoRepository.obtenerContratosActivos()) {
-                    is AppResult.Exito -> res.valor.count { it.active }
-                    is AppResult.Error -> throw res.excepcion
-                }
-            }
-            val unidadesDef = async { totalUnidades() }
+        val pendientes = reciboDao.totalPendientes()
+        val delMes = reciboDao.totalesPorEstado(fechaInicio, fechaFin)
 
-            val recibos = recibosDef.await()
-            val (cantidadPendientes, montoPendiente) = recibos
-                .filter { it.estadoPago == EstadoPago.PENDIENTE.valor }
-                .contarYSumar()
-
-            val cobradoMes = recibos
-                .filter { it.estadoPago in estadosPagado }
-                .entre(fechaInicio, fechaFin)
-                .contarYSumar()
-                .second
-
-            ResumenGeneral(
-                unidadesTotales = unidadesDef.await(),
-                contratosVigentes = vigentesDef.await(),
-                recibosPendientes = cantidadPendientes,
-                montoPendiente = montoPendiente,
-                cobradoDelMes = cobradoMes
-            )
-        }
+        ResumenGeneral(
+            unidadesTotales = inmuebleDao.totalUnidades(),
+            contratosVigentes = contratoDao.contarActivos(),
+            recibosPendientes = pendientes.cantidad,
+            montoPendiente = pendientes.total.redondearMonto(),
+            cobradoDelMes = delMes.montoDe(estadosPagado)
+        )
     }
 
     override suspend fun obtenerCobranzaMes(
         fechaInicio: String,
         fechaFin: String
     ): AppResult<CobranzaMes> = appResultOf {
-        coroutineScope {
-            val recibos = todosLosRecibos()
-            val recibosMes = recibos.entre(fechaInicio, fechaFin)
+        val filas = reciboDao.totalesPorEstado(fechaInicio, fechaFin)
 
-            val (cantidadPagados, montoCobrado) = recibosMes
-                .filter { it.estadoPago in estadosPagado }
-                .contarYSumar()
-
-            val (cantidadPendientes, montoPorCobrar) = recibosMes
-                .filter { it.estadoPago == EstadoPago.PENDIENTE.valor }
-                .contarYSumar()
-
-            CobranzaMes(
-                recibosPagados = cantidadPagados,
-                recibosPendientes = cantidadPendientes,
-                montoCobrado = montoCobrado,
-                montoPorCobrar = montoPorCobrar,
-                mayoresDeudores = mayoresDeudores(recibos)
-            )
-        }
+        CobranzaMes(
+            recibosPagados = filas.cantidadDe(estadosPagado),
+            recibosPendientes = filas.cantidadDe(estadosPendiente),
+            montoCobrado = filas.montoDe(estadosPagado),
+            montoPorCobrar = filas.montoDe(estadosPendiente),
+            mayoresDeudores = mayoresDeudores()
+        )
     }
 
     /** Cobrado y por cobrar de cada uno de los últimos [cantidadMeses] meses (el más antiguo primero). */
     override suspend fun obtenerIngresosUltimosMeses(
         cantidadMeses: Int
     ): AppResult<List<IngresoMensual>> = appResultOf {
-        val recibos = todosLosRecibos()
         val mesActual = YearMonth.now()
+        val primerMes = mesActual.minusMonths((cantidadMeses - 1).toLong())
+        val filas = reciboDao.totalesPorMesYEstado(
+            desde = primerMes.atDay(1).toString(),
+            hasta = mesActual.atEndOfMonth().toString()
+        )
 
         (cantidadMeses - 1 downTo 0).map { atras ->
             val mes = mesActual.minusMonths(atras.toLong())
-            val prefijo = mes.toString() // "2026-11", igual al inicio de fechaEmision
-            val delMes = recibos.filter { it.fechaEmision.startsWith(prefijo) }
-
+            val clave = mes.toString() // "2026-12", igual que substr(fechaEmision, 1, 7)
             IngresoMensual(
                 mes = mes,
-                montoCobrado = delMes
-                    .filter { it.estadoPago in estadosPagado }
-                    .contarYSumar().second,
-                montoPorCobrar = delMes
-                    .filter { it.estadoPago == EstadoPago.PENDIENTE.valor }
-                    .contarYSumar().second
+                montoCobrado = filas.montoDe(clave, estadosPagado),
+                montoPorCobrar = filas.montoDe(clave, estadosPendiente)
             )
         }
     }
 
-    /** Pisos × unidades por piso de todos los inmuebles activos. */
-    private suspend fun totalUnidades(): Int {
-        val inmuebles: List<Inmueble> = when (val res = inmuebleRepository.obtenerTodos()) {
-            is AppResult.Exito -> res.valor
-            is AppResult.Error -> throw res.excepcion
+    /** Los contratos con más deuda pendiente de TODOS los meses; ordena y limita la propia base de datos. */
+    private suspend fun mayoresDeudores(): List<Deudor> =
+        reciboDao.mayoresDeudores(TOP_DEUDORES).map { fila ->
+            Deudor(
+                idContrato = fila.idContrato,
+                nombreInquilino = fila.nombreInquilino.ifBlank { SIN_NOMBRE },
+                nombreUnidad = fila.nombreUnidad,
+                recibosPendientes = fila.recibosPendientes,
+                montoAdeudado = fila.montoAdeudado.redondearMonto()
+            )
         }
-        return inmuebles
-            .filter { it.active }
-            .sumOf { it.numeroPisos * it.unidadesPorPiso }
-    }
-
-    /** Agrupa los recibos pendientes por contrato y devuelve los de mayor deuda. */
-    private fun mayoresDeudores(recibos: List<Recibo>): List<Deudor> =
-        recibos
-            .filter { it.estadoPago == EstadoPago.PENDIENTE.valor }
-            .take(MAX_PENDIENTES_LEIDOS)
-            .groupBy { it.idContrato }
-            .map { (idContrato, lista) ->
-                Deudor(
-                    idContrato = idContrato,
-                    nombreInquilino = lista.firstOrNull { it.nombreInquilino.isNotBlank() }
-                        ?.nombreInquilino ?: "Inquilino sin registrar",
-                    nombreUnidad = lista.firstOrNull { it.nombreUnidad.isNotBlank() }
-                        ?.nombreUnidad.orEmpty(),
-                    recibosPendientes = lista.size,
-                    montoAdeudado = sumarMontos(*lista.map { it.montoTotal }.toDoubleArray()).redondearMonto()
-                )
-            }
-            .sortedByDescending { it.montoAdeudado }
-            .take(TOP_DEUDORES)
 }

@@ -27,8 +27,6 @@ class DashboardViewModel @Inject constructor(
 
     private var jobCobranza: Job? = null
 
-    init { recargar() }
-
     fun recargar() {
         cargarResumen()
         cargarCobranza()

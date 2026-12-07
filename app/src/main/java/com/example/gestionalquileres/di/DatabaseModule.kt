@@ -3,6 +3,8 @@ package com.example.gestionalquileres.di
 import android.content.Context
 import androidx.room.Room
 import com.example.gestionalquileres.data.local.GestionAlquileresDatabase
+import com.example.gestionalquileres.data.local.MIGRATION_1_2
+import com.example.gestionalquileres.data.local.dao.ContratoDao
 import com.example.gestionalquileres.data.local.dao.InmuebleDao
 import com.example.gestionalquileres.data.local.dao.InquilinoDao
 import com.example.gestionalquileres.data.local.dao.PendingOperationDao
@@ -26,7 +28,9 @@ object DatabaseModule {
             context,
             GestionAlquileresDatabase::class.java,
             "gestion_alquileres.db"
-        ).build()
+        )
+            .addMigrations(MIGRATION_1_2)   // NUEVO
+            .build()
     }
 
     @Provides
@@ -41,6 +45,9 @@ object DatabaseModule {
     @Provides
     fun providePendingOperationDao(db: GestionAlquileresDatabase): PendingOperationDao =
         db.pendingOperationDao()
+
+    @Provides
+    fun provideContratoDao(db: GestionAlquileresDatabase): ContratoDao = db.contratoDao()
 
     @Provides
     @Singleton

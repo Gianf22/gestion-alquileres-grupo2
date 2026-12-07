@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +43,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.example.gestionalquileres.domain.model.Inquilino
 import com.example.gestionalquileres.ui.common.AppTopBar
+import com.example.gestionalquileres.ui.common.BotonSincronizar
+import com.example.gestionalquileres.ui.common.PieDePaginacion
+import com.example.gestionalquileres.ui.common.accionOcultandoTeclado
+import com.example.gestionalquileres.ui.common.rememberVersionDatos
+import com.example.gestionalquileres.ui.navigation.OcultarBarraMientras
 
 // Pantalla principal: decide qué se muestra (listado, registro o edición)
 @Composable
@@ -56,7 +62,8 @@ fun InquilinoScreen(
     val enEdicion = uiState.inquilinoSeleccionado
     val enSubpantalla = enEdicion != null || uiState.mostrandoFormularioRegistro
 
-    LaunchedEffect(Unit) { viewModel.obtenerTodos() }
+    val versionDatos = rememberVersionDatos()
+    LaunchedEffect(versionDatos) { viewModel.obtenerTodos() }
 
     // Muestra errores/éxitos como Snackbar y los limpia
     LaunchedEffect(uiState.errorMessage, uiState.successMessage) {
@@ -72,6 +79,7 @@ fun InquilinoScreen(
     }
 
     BackHandler(onBack = volver)
+    OcultarBarraMientras(enSubpantalla)
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -82,7 +90,8 @@ fun InquilinoScreen(
                     enEdicion != null -> "Modificar Inquilino"
                     else -> "Lista de Inquilinos"
                 },
-                onVolver = volver
+                actions = { if (!enSubpantalla) BotonSincronizar() },
+                onVolver = if (enSubpantalla) volver else null
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -115,6 +124,7 @@ fun InquilinoScreen(
                     onTextoBusqueda = viewModel::actualizarTextoBusqueda,
                     onBuscar = viewModel::buscar,
                     onMostrarTodos = viewModel::mostrarTodos,
+                    onCargarMas = viewModel::cargarMas,
                     onModificar = viewModel::seleccionarInquilinoParaEditar,
                     onDarDeBaja = viewModel::seleccionarInquilinoParaBaja,
                     onSeleccionarFoto = viewModel::alSeleccionarFotoMiniatura
@@ -171,9 +181,11 @@ private fun ListadoInquilinos(
     onMostrarTodos: () -> Unit,
     onModificar: (Inquilino) -> Unit,
     onDarDeBaja: (Inquilino) -> Unit,
-    onSeleccionarFoto: (Inquilino) -> Unit
+    onSeleccionarFoto: (Inquilino) -> Unit,
+    onCargarMas: () -> Unit
 ) {
     val visibles = uiState.inquilinosVisibles
+    val buscar = accionOcultandoTeclado(onBuscar)
 
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -197,13 +209,13 @@ private fun ListadoInquilinos(
             singleLine = true,
             shape = RoundedCornerShape(24.dp),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { onBuscar() }),
+            keyboardActions = KeyboardActions(onSearch = { buscar() }),
             modifier = Modifier.fillMaxWidth()
         )
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onBuscar) { Text("Buscar") }
-            OutlinedButton(onClick = onMostrarTodos) { Text("Mostrar todos") }
+            Button(onClick = buscar) { Text("Buscar") }
+            OutlinedButton(onClick = accionOcultandoTeclado(onMostrarTodos)) { Text("Mostrar todos") }
         }
 
         when {
@@ -217,7 +229,10 @@ private fun ListadoInquilinos(
                 else "Sin resultados para \"${uiState.filtroAplicado}\"."
             )
 
-            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            else -> LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 80.dp)
+            ) {
                 items(visibles, key = { it.idInquilino }) { inquilino ->
                     InquilinoCard(
                         inquilino = inquilino,
@@ -225,6 +240,12 @@ private fun ListadoInquilinos(
                         onDarDeBaja = onDarDeBaja,
                         onSeleccionarFoto = onSeleccionarFoto
                     )
+                }
+
+                if (uiState.cargandoMas || (uiState.hayMas && uiState.filtroAplicado.isBlank())) {
+                    item(key = "pie-paginacion") {
+                        PieDePaginacion(cargando = uiState.cargandoMas, onCargarMas = onCargarMas)
+                    }
                 }
             }
         }

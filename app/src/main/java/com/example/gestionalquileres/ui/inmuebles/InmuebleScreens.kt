@@ -7,8 +7,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import com.example.gestionalquileres.ui.common.PieDePaginacion
 import androidx.compose.foundation.layout.fillMaxSize
+import com.example.gestionalquileres.ui.common.accionOcultandoTeclado
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -46,6 +46,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.example.gestionalquileres.domain.model.Inmueble
 import com.example.gestionalquileres.ui.common.AppTopBar
+import com.example.gestionalquileres.ui.common.BotonSincronizar
+import com.example.gestionalquileres.ui.common.PieDePaginacion
+import com.example.gestionalquileres.ui.common.rememberVersionDatos
+import com.example.gestionalquileres.ui.navigation.OcultarBarraMientras
 
 // Pantalla principal: decide qué se muestra (listado, formulario, edición o detalle)
 @Composable
@@ -61,7 +65,8 @@ fun InmuebleScreen(
     val enEdicion = uiState.inmuebleSeleccionado
     val enSubpantalla = detalle != null || enEdicion != null || uiState.mostrandoFormularioRegistro
 
-    LaunchedEffect(Unit) { viewModel.cargarPrimeraPagina() }
+    val versionDatos = rememberVersionDatos()
+    LaunchedEffect(versionDatos) { viewModel.cargarPrimeraPagina() }
 
     // Muestra errores/éxitos como Snackbar y los limpia
     LaunchedEffect(uiState.errorMessage, uiState.successMessage) {
@@ -77,6 +82,7 @@ fun InmuebleScreen(
     }
 
     BackHandler(onBack = volver)
+    OcultarBarraMientras(enSubpantalla)
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -89,7 +95,8 @@ fun InmuebleScreen(
                     else -> "Lista de Inmuebles"
                 },
                 subtitulo = detalle?.let { "${it.direccion} ${it.numeroDireccion}" },
-                onVolver = volver
+                actions = { if (!enSubpantalla) BotonSincronizar() },
+                onVolver = if (enSubpantalla) volver else null
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -197,6 +204,8 @@ private fun ListadoInmuebles(
     onDarDeBaja: (Inmueble) -> Unit,
     onSeleccionarFoto: (Inmueble) -> Unit
 ) {
+    val buscar = accionOcultandoTeclado(onBuscar)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -223,13 +232,13 @@ private fun ListadoInmuebles(
             shape = RoundedCornerShape(24.dp),
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { onBuscar() }),
+            keyboardActions = KeyboardActions(onSearch = { buscar() }),
             modifier = Modifier.fillMaxWidth()
         )
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = onBuscar) { Text("Buscar") }
-            OutlinedButton(onClick = onMostrarTodos) { Text("Mostrar todos") }
+            Button(onClick = buscar) { Text("Buscar") }
+            OutlinedButton(onClick = accionOcultandoTeclado(onMostrarTodos)) { Text("Mostrar todos") }
         }
 
         Spacer(Modifier.size(8.dp))

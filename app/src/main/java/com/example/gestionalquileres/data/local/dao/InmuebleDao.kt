@@ -22,9 +22,27 @@ interface InmuebleDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(inmuebles: List<InmuebleEntity>)
 
-    @Query("DELETE FROM inmuebles WHERE syncStatus = 'SYNCED' AND id NOT IN (:idsRemotos)")
-    suspend fun eliminarObsoletosSincronizados(idsRemotos: List<String>)
-
     @Query("DELETE FROM inmuebles WHERE id = :id")
     suspend fun eliminarPorId(id: String)
+
+    /** Unidades alquilables totales de los inmuebles activos (pisos × unidades por piso). */
+    @Query("SELECT COALESCE(SUM(numeroPisos * unidadesPorPiso), 0) FROM inmuebles WHERE active = 1")
+    suspend fun totalUnidades(): Int
+
+    /** Página de inmuebles activos, de id mayor a menor, a partir del último visto. */
+    @Query(
+        "SELECT * FROM inmuebles WHERE active = 1 AND (:ultimoId IS NULL OR id < :ultimoId) " +
+                "ORDER BY id DESC LIMIT :limite"
+    )
+    suspend fun obtenerPagina(ultimoId: String?, limite: Int): List<InmuebleEntity>
+
+    @Query("SELECT COUNT(*) FROM inmuebles")
+    suspend fun contar(): Int
+
+    @Query("SELECT id FROM inmuebles WHERE syncStatus = 'SYNCED'")
+    suspend fun idsSincronizados(): List<String>
+
+    /** Solo borra filas ya sincronizadas: protege los cambios locales pendientes. */
+    @Query("DELETE FROM inmuebles WHERE syncStatus = 'SYNCED' AND id IN (:ids)")
+    suspend fun eliminarSincronizadosPorIds(ids: List<String>)
 }
