@@ -64,6 +64,7 @@ class InquilinoFormState(inquilino: Inquilino? = null) {
     fun esValido(esNuevo: Boolean): Boolean =
         nombre.trim().length >= LARGO_MINIMO_NOMBRE &&
                 (!esNuevo || dni.length == LARGO_DNI) &&
+                (!esNuevo || sexo.isNotBlank()) &&
                 telefono.length == LARGO_TELEFONO && telefono.startsWith("9") &&
                 (edadNumerica?.let { it in EDAD_MINIMA..EDAD_MAXIMA } == true) &&
                 ((sueldoNumerico ?: 0.0) > 0.0)

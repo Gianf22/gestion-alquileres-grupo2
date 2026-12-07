@@ -3,4 +3,7 @@
     <cache-path
         name="recibos_pdf"
         path="recibos/" />
+    <cache-path
+        name="dni_fotos"
+        path="." />
 </paths>

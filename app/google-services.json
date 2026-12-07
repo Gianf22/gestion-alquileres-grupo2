@@ -14,11 +14,72 @@
       },
       "oauth_client": [
         {
+          "client_id": "27140672731-2dfus9tg76e2oke3qlcl9iu37v5fh63u.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.gestionalquileres",
+            "certificate_hash": "a7c7b91f0e0d68617150d8647720596d0f61d8b1"
+          }
+        },
+        {
+          "client_id": "27140672731-3mps0mmvq2h1bc7r1tlho6h932a2t33g.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.gestionalquileres",
+            "certificate_hash": "d2dd6bb137a2d9d2470c6e87df0fd8b77a788ff3"
+          }
+        },
+        {
+          "client_id": "27140672731-4blem0k96lib267jgnftt27es663jl0p.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.gestionalquileres",
+            "certificate_hash": "52b223db70a892969d8113f822e8659accb131d6"
+          }
+        },
+        {
           "client_id": "27140672731-e9o46rtv7atatbpbjhl6dk7bik4o7jue.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
             "package_name": "com.example.gestionalquileres",
             "certificate_hash": "26daeee7d4858b1d4fec87df193e5aca6c7c53a2"
+          }
+        },
+        {
+          "client_id": "27140672731-tgejir7opvdohcl4dpt6mvi0c3ecsmsd.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDvwwJ6DsPFMG215VnmKE4EwqtIFn7cOpo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "27140672731-d104hk4tq3oi7818fld69pnp9l3s82pi.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:27140672731:android:58cc04ac833c3fe6a6d0fe",
+        "android_client_info": {
+          "package_name": "com.gian5w4.gestionalquileres"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "27140672731-rpke8tj6ju411hl5j82rg5ccq601t0i9.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.gian5w4.gestionalquileres",
+            "certificate_hash": "d2dd6bb137a2d9d2470c6e87df0fd8b77a788ff3"
           }
         },
         {

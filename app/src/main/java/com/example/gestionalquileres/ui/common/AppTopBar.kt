@@ -13,12 +13,15 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.text.style.TextOverflow
 
-/** Barra superior común de la app: botón volver + título (+ subtítulo opcional) + acciones. */
+/**
+ * Barra superior común de la app: título (+ subtítulo opcional) + acciones.
+ * Si [onVolver] es null (pestañas principales) no se muestra la flecha de volver.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppTopBar(
     titulo: String,
-    onVolver: () -> Unit,
+    onVolver: (() -> Unit)? = null,
     subtitulo: String? = null,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
@@ -43,8 +46,10 @@ fun AppTopBar(
             }
         },
         navigationIcon = {
-            IconButton(onClick = onVolver) {
-                Icon(Icons.Default.ArrowBack, contentDescription = "Volver")
+            if (onVolver != null) {
+                IconButton(onClick = onVolver) {
+                    Icon(Icons.Default.ArrowBack, contentDescription = "Volver")
+                }
             }
         },
         actions = actions

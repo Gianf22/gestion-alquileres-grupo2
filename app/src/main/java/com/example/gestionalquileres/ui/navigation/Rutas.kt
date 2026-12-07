@@ -8,4 +8,7 @@ object Rutas {
     const val CONTRATOS = "contratos"
     const val RECIBOS = "recibos"
     const val DASHBOARD = "dashboard"
+    const val CHATBOT= "asistente virtual"
+
+    const val PERFIL = "perfil"
 }

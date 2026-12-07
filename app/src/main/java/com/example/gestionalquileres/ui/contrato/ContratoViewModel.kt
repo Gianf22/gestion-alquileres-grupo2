@@ -2,10 +2,11 @@ package com.example.gestionalquileres.ui.contrato
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.gestionalquileres.domain.repository.ContratoRepository
-import com.example.gestionalquileres.domain.repository.InmuebleRepository
-import com.example.gestionalquileres.domain.repository.InquilinoRepository
-import com.example.gestionalquileres.domain.repository.UnidadAlquilableRepository
+import com.example.gestionalquileres.data.network.RecomendacionRetrofitProvider
+import com.example.gestionalquileres.data.remote.InquilinoRecomendacionDto
+import com.example.gestionalquileres.data.remote.RecomendacionApiService
+import com.example.gestionalquileres.data.remote.RecomendacionRequestDto
+import com.example.gestionalquileres.data.remote.UnidadRecomendacionInputDto
 import com.example.gestionalquileres.domain.comoMonto
 import com.example.gestionalquileres.domain.cumpleSolvencia
 import com.example.gestionalquileres.domain.ingresoMinimoRequerido
@@ -16,6 +17,10 @@ import com.example.gestionalquileres.domain.model.Inquilino
 import com.example.gestionalquileres.domain.model.UnidadAlquilable
 import com.example.gestionalquileres.domain.model.onFailure
 import com.example.gestionalquileres.domain.model.onSuccess
+import com.example.gestionalquileres.domain.repository.ContratoRepository
+import com.example.gestionalquileres.domain.repository.InmuebleRepository
+import com.example.gestionalquileres.domain.repository.InquilinoRepository
+import com.example.gestionalquileres.domain.repository.UnidadAlquilableRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -39,6 +44,8 @@ class ContratoViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(ContratoUiState())
     val uiState: StateFlow<ContratoUiState> = _uiState.asStateFlow()
 
+    private val recomendacionApi: RecomendacionApiService =
+        RecomendacionRetrofitProvider.apiService
     // ------------------------------------------------------------------
     // Helpers privados
     // ------------------------------------------------------------------
@@ -171,6 +178,7 @@ class ContratoViewModel @Inject constructor(
 
     fun seleccionarInquilino(inquilino: Inquilino) {
         _uiState.update { it.copy(inquilinoSeleccionado = inquilino).conSolvenciaEvaluada() }
+        onInquilinoSeleccionado(inquilino)
     }
 
     fun seleccionarUnidad(inmueble: Inmueble, unidad: UnidadAlquilable) {
@@ -184,7 +192,7 @@ class ContratoViewModel @Inject constructor(
     }
 
     /** La regla vive en domain/Solvencia.kt; aquí solo se arma el estado y el mensaje. */
-    private fun ContratoUiState.conSolvenciaEvaluada(): ContratoUiState {
+    private fun ContratoUiState.conSolvenciaEvaluada(umbralAprobacion: Double = 50.0): ContratoUiState {
         val inquilino = inquilinoSeleccionado
         val unidad = unidadSeleccionada
         if (inquilino == null || unidad == null) {
@@ -192,36 +200,90 @@ class ContratoViewModel @Inject constructor(
         }
 
         val renta = unidad.precioRenta
-        if (renta <= 0.0) {
-            return copy(
-                esSolvente = false,
-                mensajeSolvencia = "La unidad seleccionada no tiene un precio de renta válido (${renta.comoMonto()})."
-            )
+        if (renta <= 0.0 || inquilino.sueldo <= 0.0) {
+            return copy(esSolvente = false, mensajeSolvencia = "Ingreso o renta no válidos.")
         }
 
-        if (inquilino.sueldo <= 0.0) {
-            return copy(
-                esSolvente = false,
-                mensajeSolvencia = "Solvencia Rechazada: ${inquilino.nombre} no tiene un sueldo registrado. " +
-                        "Actualiza sus datos en el módulo Inquilinos."
-            )
+        val recomendacion = recomendaciones.find { it.idUnidad == unidad.id }
+        if (recomendacion != null) {
+            val aprobado = recomendacion.scoreAfinidad >= umbralAprobacion
+            val detalle = if (recomendacion.motivo.isNotBlank()) " · ${recomendacion.motivo}" else ""
+            val mensaje = if (aprobado) {
+                "Aprobado por modelo IA · Afinidad ${recomendacion.scoreAfinidad.toInt()}/100$detalle"
+            } else {
+                "Rechazado por modelo IA · Afinidad ${recomendacion.scoreAfinidad.toInt()}/100$detalle"
+            }
+            return copy(esSolvente = aprobado, mensajeSolvencia = mensaje)
         }
 
-        val sueldo = inquilino.sueldo
-        val minimo = ingresoMinimoRequerido(renta)
-        val esApto = cumpleSolvencia(sueldo, renta)
-        val mensaje = if (esApto) {
-            "Solvencia Aprobada: El sueldo (${sueldo.comoMonto()}) cumple con el requisito mínimo del doble de la renta (${minimo.comoMonto()})."
-        } else {
-            "Solvencia Rechazada: El sueldo (${sueldo.comoMonto()}) no alcanza el doble de la renta requerida (${minimo.comoMonto()})."
-        }
-        return copy(esSolvente = esApto, mensajeSolvencia = mensaje)
+        // Respaldo cuando el modelo IA no está disponible
+        val ratio = inquilino.sueldo / renta.coerceAtLeast(1.0)
+        val esAptoFallback = ratio >= 1.5
+        val mensajeFallback = "Evaluación de respaldo (sin conexión a IA) · Relación ingreso/renta: ${String.format("%.1f", ratio)}x"
+        return copy(esSolvente = esAptoFallback, mensajeSolvencia = mensajeFallback)
     }
 
-    // ------------------------------------------------------------------
-    // Registro y finalización
-    // ------------------------------------------------------------------
+    fun onInquilinoSeleccionado(inquilino: Inquilino) {
+        val disponibles = _uiState.value.listaUnidadesDisponibles
+        _uiState.update {
+            it.copy(
+                inquilinoSeleccionado = inquilino,
+                cargandoRecomendaciones = true,
+                avisoRecomendacion = null
+            )
+        }
 
+        viewModelScope.launch {
+            val request = RecomendacionRequestDto(
+                inquilino = InquilinoRecomendacionDto(
+                    sueldo = inquilino.sueldo,
+                    edad = inquilino.edad
+                ),
+                unidades = disponibles.map { (inmueble, unidad) ->
+                    UnidadRecomendacionInputDto(
+                        id = unidad.id,
+                        precioRenta = unidad.precioRenta,
+                        piso = unidad.piso,
+                        numeroUnidad = unidad.numeroUnidad,
+                        distrito = inmueble.distrito,
+                        numeroPisos = inmueble.numeroPisos,
+                        unidadesPorPiso = inmueble.unidadesPorPiso
+                    )
+                }
+            )
+
+            try {
+                val respuestas = recomendacionApi.recomendarUnidades(request)
+                val unidadesOrdenadas = disponibles.sortedByDescending { (_, unidad) ->
+                    respuestas.find { it.idUnidad == unidad.id }?.scoreAfinidad ?: -1.0
+                }
+
+                _uiState.update {
+                    it.copy(
+                        listaUnidadesDisponibles = unidadesOrdenadas,
+                        recomendaciones = respuestas,
+                        cargandoRecomendaciones = false
+                    ).conSolvenciaEvaluada()
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("RecomendacionIA", "Fallo al llamar API", e)
+                val fallbackOrdenadas = disponibles.sortedWith(
+                    compareByDescending<Pair<Inmueble, UnidadAlquilable>> { (_, unidad) ->
+                        inquilino.sueldo >= 2.0 * unidad.precioRenta
+                    }.thenByDescending { (_, unidad) ->
+                        inquilino.sueldo / unidad.precioRenta.coerceAtLeast(1.0)
+                    }
+                )
+                _uiState.update {
+                    it.copy(
+                        listaUnidadesDisponibles = fallbackOrdenadas,
+                        recomendaciones = emptyList(),
+                        cargandoRecomendaciones = false
+                    ).conSolvenciaEvaluada()
+                }
+            }
+        }
+    }
     fun registrarContrato() {
         val actual = _uiState.value
         val inquilino = actual.inquilinoSeleccionado
